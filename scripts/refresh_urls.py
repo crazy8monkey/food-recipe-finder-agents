@@ -90,7 +90,7 @@ def main(argv=None):
     ap.add_argument("--table", default=os.getenv("RECIPE_TABLE"))
     ap.add_argument("--region", default=env_region())
     ap.add_argument("--env-file", help="path to a .env file (default: repo root, then current folder)")
-    ap.add_argument("--out", default="existing_urls.txt")
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "existing_urls.txt"))
     a = ap.parse_args(argv)
 
     if not a.table or a.table == "CHANGE-ME":

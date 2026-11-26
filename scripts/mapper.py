@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""
+Ingredient mapper: builds a lookup of ingredient LINES (as printed on recipe web pages) -> ingredients from
+YOUR ingredient table. It only reads from DynamoDB. It never changes a recipe.
+
+    python3 scripts/mapper.py names                      # your ingredient names -> ingredient_names.json (for the reader)
+    python3 scripts/mapper.py pending --limit 20         # LIVE recipes not read yet -> pending.json
+    python3 scripts/mapper.py pending --url https://...  # just that one live recipe
+    python3 scripts/mapper.py merge                      # preview ingredients_batch.json (writes nothing)
+    python3 scripts/mapper.py merge --apply --group 1    # add it to ingredient_mapper.json, mark group 1 of pending.json done
+
+    python3 scripts/mapper.py fix 4 --to "Soy Sauce"     # correct line 4 of the last preview: edits ingredients_batch.json
+    python3 scripts/mapper.py fix 3 --to "Shaoxing Wine" --to "Dry Sherry"
+    python3 scripts/mapper.py fix 7 --none               # this line has no ingredient in my table
+    python3 scripts/mapper.py forget "soy sauce"         # delete a saved line
+
+Input for `merge` (ingredients_batch.json, written by the ingredient-reader agent): a flat list.
+    [ { "line": "2 teaspoons soy sauce", "items": ["Soy Sauce"] },
+      { "line": "2 tablespoons oil", "items": [] } ]
+`items` are the reader's picks: exact ingredient names from your table (ingredient_names.json). The script checks
+every pick against the table (an unknown name is dropped and shown) and against its own word matching.
+
+Output: ingredient_mapper.json, a list of { "line", "items", "ids", "source", "key", "updated" }.
+  key     = what the line says without quantities ("2 teaspoons soy sauce" and "1 tbsp soy sauce" share one entry)
+  source  = reader (the agent's pick), script (the script's word match, used when the reader picked nothing),
+            you (your fix; always wins)
+Saved entries are never overwritten by a later batch; change one with `fix`.
+
+Fixing: `fix N` rewrites the `items` of line N (and every line in the batch that says the same thing) in
+ingredients_batch.json, so the batch file is always the corrected end result. The fix is remembered in fixed.json,
+so the preview shows it as `you` (only while the batch still holds that same answer), and `merge --apply` saves it to ingredient_mapper.json with source "you". If the
+line is already saved in ingredient_mapper.json, that entry is corrected too.
+
+Only LIVE recipes (visible is true, remove not set) are ever listed for reading. Settings come from .env:
+RECIPE_TABLE, INGREDIENT_TABLE, DB_REGION_NAME. Exit codes: 0 ok, 1 bad input/settings, 2 table problem, 3 AWS error.
+"""
+import argparse
+import difflib
+import json
+import os
+import re
+import sys
+from datetime import date
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse
+
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    sys.exit("error: python-dotenv is not installed. Run: pip install -r requirements.txt")
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_PATH = ROOT / ".env"
+NAMES_FILE = ROOT / "ingredient_names.json"
+PENDING_FILE = ROOT / "pending.json"
+PROCESSED_FILE = ROOT / "processed.txt"
+BATCH_FILE = ROOT / "ingredients_batch.json"
+REVIEW_FILE = ROOT / "review.json"
+FIXED_FILE = ROOT / "fixed.json"
+MAPPER_FILE = ROOT / "ingredient_mapper.json"
+
+REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
+TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
+URL_RE = re.compile(r"^https?://[^/\s]+\S*$")
+GROUP_SIZE, MAX_BATCH_LINES = 10, 3000
+_TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref"}
+
+
+def fail(code, message):
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------- settings (.env) ----------
+def env_candidates(explicit=None):
+    paths = ([Path(explicit).expanduser()] if explicit else []) + [ENV_PATH, Path.cwd() / ".env"]
+    out = []
+    for p in paths:
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def load_env(explicit=None):
+    loaded = []
+    for p in env_candidates(explicit):
+        if p.is_file():
+            load_dotenv(p, override=False)  # real environment variables win over .env
+            loaded.append(p)
+    return loaded
+
+
+def env_region():
+    return next((os.environ[k] for k in REGION_VARS if os.environ.get(k)), None)
+
+
+def need(value, what, var, explicit, loaded):
+    if value:
+        return value
+    looked = ", ".join(str(p) for p in env_candidates(explicit))
+    found = ", ".join(str(p) for p in loaded) or "none found"
+    raise SystemExit(f"error: {what} is not set. Add {var}=... to your .env, or pass the flag.\n"
+                     f"  looked for .env in: {looked}\n  loaded: {found}")
+
+
+# ---------- text ----------
+def normalize_url(url):
+    """Comparison key only: host/path?real-params, lowercased, no www / scheme / tracking."""
+    if not url or not isinstance(url, str):
+        return ""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return url.strip().lower().rstrip("/")
+    host = host[4:] if host.startswith("www.") else host
+    kept = sorted((k, v) for k, v in parse_qsl(parsed.query)
+                  if k.lower() not in _TRACKING and not k.lower().startswith("utm_"))
+    return f"{host}{parsed.path.rstrip('/').lower()}{'?' + urlencode(kept) if kept else ''}"
+
+
+def stem(word):
+    """Crude singular form, applied to both sides so berry/berries and chili/chilies compare equal."""
+    if len(word) > 3 and word.endswith("ies"):
+        word = word[:-3] + "i"
+    elif word.endswith(("ches", "shes", "xes", "sses", "oes")):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    return word[:-1] + "i" if len(word) > 2 and word.endswith("y") else word
+
+
+def tokens(text):
+    """Stemmed words of a line. (Parentheticals dropped; prep notes after a comma dropped, unless the part before
+    the comma has no ingredient word, as in '12 ounces fresh, thick wonton noodles'.)"""
+    text = re.sub(r"\([^)]*\)", " ", text.lower())
+    out = []
+    for part in text.split(","):
+        out += [stem(w) for w in re.findall(r"[a-z]+", part)]
+        if any(t not in STOP and len(t) > 1 for t in out):
+            break
+    return out
+
+
+# Words that are not ingredients (units, sizes, prep, filler): they never count as "left over" and are not part of a key.
+STOP = {stem(w) for w in """
+cup tablespoon tbsp tsp teaspoon oz ounce lb pound g gram kg kilo ml l liter litre pinch dash clove can piece
+slice bunch handful sprig stalk head inch large medium small fresh freshly chopped minced sliced diced ground
+whole optional taste serving garnish about of and or the a an to for into cut finely roughly thinly good
+quality half bottom only more less plus some few extra your own preferred type kind such as like if needed use
+fine coarse hot cold warm cooked uncooked raw dried frozen canned boneless skinless thick thin big little ripe
+firm soft free low sodium unsalted salted packed heaping level divided room temperature crushed grated
+smashed peeled trimmed rinsed drained thawed torn julienned
+""".split()}
+
+
+def line_key(line):
+    """What a line says without quantities, sizes or prep: '2 teaspoons soy sauce' -> 'soi sauce' (stemmed words).
+    Section headings such as 'For the sauce:' have no key."""
+    if line.rstrip().endswith(":"):
+        return ""
+    return " ".join(t for t in tokens(line) if t not in STOP and len(t) > 1)
+
+
+# ---------- your ingredient table ----------
+def build_index(rows):
+    """Table names as token sequences, longest first. `alts`: other rows sharing the same name."""
+    index, seen = [], {}
+    for r in sorted((r for r in rows if isinstance(r.get("ingredient_id"), str) and isinstance(r.get("name"), str)),
+                    key=lambda r: (r["name"].lower(), r["ingredient_id"])):
+        t = tuple(tokens(r["name"]))
+        if not t:
+            continue
+        if t in seen:
+            seen[t]["alts"].append(f"{r['name']} ({r['ingredient_id']})")
+            continue
+        seen[t] = {"toks": t, "id": r["ingredient_id"], "name": r["name"], "alts": []}
+        index.append(seen[t])
+    index.sort(key=lambda e: (-len(e["toks"]), e["name"].lower()))
+    return index
+
+
+def resolve_names(names, index):
+    """Exact table names (any case, plurals ok) -> (entries found, names that are not in the table)."""
+    by_name = {e["toks"]: e for e in index}
+    found, unknown = [], []
+    for name in names:
+        e = by_name.get(tuple(tokens(name)))
+        if e is None:
+            unknown.append(name)
+        elif e not in found:
+            found.append(e)
+    return found, unknown
+
+
+def word_match(line, index):
+    """The script's own matching: table names as whole words in the line, longest first, non-overlapping."""
+    lt = tokens(line)
+    used, found = [False] * len(lt), []
+    for e in index:
+        n = len(e["toks"])
+        for i in range(len(lt) - n + 1):
+            if tuple(lt[i:i + n]) == e["toks"] and not any(used[i:i + n]):
+                used[i:i + n] = [True] * n
+                found.append((i, e))
+                break
+    left = [t for t, u in zip(lt, used) if not u and t not in STOP and len(t) > 1]
+    return [e for _, e in sorted(found, key=lambda x: x[0])], left
+
+
+def suggest(line, names, n=3):
+    """'Did you mean' names from the table for a line nothing matched."""
+    words = [t for t in tokens(line) if t not in STOP and len(t) > 1]
+    keyed = {" ".join(tokens(nm)): nm for nm in names}
+    out = []
+    for q in ([" ".join(words)] if words else []) + words:
+        for k in difflib.get_close_matches(q, list(keyed), n=n, cutoff=0.72):
+            if keyed[k] not in out:
+                out.append(keyed[k])
+    return out[:n]
+
+
+# ---------- the mapper file ----------
+def load_mapper(path=None):
+    """ingredient_mapper.json -> {key: entry}. Missing file = empty."""
+    p = Path(path or MAPPER_FILE)
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text())
+        if not isinstance(data, list):
+            raise ValueError("expected a list of entries")
+        out = {}
+        for e in data:
+            if not (isinstance(e, dict) and isinstance(e.get("key"), str) and isinstance(e.get("line"), str)
+                    and isinstance(e.get("items"), list) and isinstance(e.get("ids", []), list)):
+                raise ValueError("every entry needs key, line, items, ids")
+            out[e["key"]] = e
+        return out
+    except (OSError, ValueError) as e:
+        fail(1, f"can't use {p}: {e}")
+
+
+def save_mapper(entries, path=None):
+    out = [{"line": e["line"], "items": e["items"], "ids": e.get("ids", []), "source": e.get("source", "reader"),
+            "key": e["key"], "updated": e.get("updated", date.today().isoformat())}
+           for _, e in sorted(entries.items())]
+    Path(path or MAPPER_FILE).write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+
+
+def load_fixed():
+    """fixed.json: {key: [ingredient_ids]} for fixes made on the current batch."""
+    p = Path(FIXED_FILE)
+    try:
+        data = json.loads(p.read_text()) if p.is_file() else {}
+    except ValueError:
+        data = {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, list)} if isinstance(data, dict) else {}
+
+
+def save_fixed(fixed):
+    Path(FIXED_FILE).write_text(json.dumps(dict(sorted(fixed.items())), indent=1, ensure_ascii=False) + "\n")
+
+
+# ---------- the batch ----------
+def clean_batch(data):
+    """Validate the flat list. Returns [(line, [names])]. Raises ValueError."""
+    if not isinstance(data, list) or not data:
+        raise ValueError("expected a non-empty JSON list of {\"line\", \"items\"}")
+    if len(data) > MAX_BATCH_LINES:
+        raise ValueError(f"at most {MAX_BATCH_LINES} lines per batch")
+    out = []
+    for e in data:
+        if not isinstance(e, dict) or set(e) - {"line", "items"}:
+            raise ValueError("every entry must be an object with only `line` and `items`")
+        line, items = e.get("line"), e.get("items", [])
+        if not isinstance(line, str) or not line.strip() or len(line) > 300 or "\n" in line:
+            raise ValueError("every `line` must be a non-empty single-line string of at most 300 characters")
+        if (not isinstance(items, list) or len(items) > 6
+                or not all(isinstance(x, str) and 0 < len(x.strip()) <= 100 and "\n" not in x for x in items)):
+            raise ValueError("`items` must be a list of up to 6 short single-line ingredient names")
+        out.append((line.strip(), [x.strip() for x in items]))
+    return out
+
+
+def decide(members, index, saved, known_ids, fixed_ids=None):
+    """Final answer for one key. members: [(line, reader names)]. Returns an entry dict + review info."""
+    line = members[0][0]
+    # what the reader said, validated against the table
+    answers, unknown = [], []
+    for _, names in members:
+        found, unk = resolve_names(names, index)
+        answers.append(tuple(e["id"] for e in found))
+        unknown += [u for u in unk if u not in unknown]
+    ranked = sorted(set(answers), key=lambda a: (not a, -answers.count(a), answers.index(a)))  # a real answer beats an empty one
+    reader = ranked[0] if ranked else ()
+    by_id = {e["id"]: e for e in index}
+    script_hits, leftover = word_match(line, index)
+    script = tuple(e["id"] for e in script_hits)
+    check = []
+    if len(ranked) > 1:
+        check.append("the reader gave different answers for this line")
+    if unknown:
+        check.append("reader named something not in the table: " + ", ".join(unknown))
+
+    if saved:
+        ids, source, status = saved.get("ids", []), saved.get("source", "reader"), "saved"
+        names = saved.get("items", [])
+        gone = [i for i in ids if i not in known_ids]
+        if gone:
+            check.append("a saved ingredient is no longer in the table")
+        if reader and tuple(ids) != reader:
+            check.append("the reader now says: " + ", ".join(by_id[i]["name"] for i in reader))
+    elif fixed_ids is not None and tuple(fixed_ids) == reader:  # you corrected this line in the batch (even to "no ingredient")
+        ids, source, status = list(reader), "you", "new"
+        names = [by_id[i]["name"] for i in ids]
+    elif reader:
+        ids, source, status = list(reader), "reader", "new"
+        names = [by_id[i]["name"] for i in ids]
+        if script and set(script) != set(reader):
+            check.append("the script's word match says: " + ", ".join(by_id[i]["name"] for i in script))
+    elif script:
+        ids, source, status = list(script), "script", "new"
+        names = [by_id[i]["name"] for i in ids]
+        check.append("the reader picked nothing; this is the script's word match"
+                     + (f" (words left over: {', '.join(leftover)})" if leftover else ""))
+    else:
+        ids, source, status, names = [], "reader", "new", []
+    for e in script_hits:
+        if e["alts"] and e["id"] in ids:
+            check.append("another table row has the same name: " + "; ".join(e["alts"]))
+    return {"key": line_key(line), "line": line, "items": names, "ids": ids, "source": source,
+            "status": status, "check": check,
+            "suggestions": suggest(line, [e["name"] for e in index]) if not ids else []}
+
+
+def review_row(n, d):
+    shown = " + ".join(d["items"]) if d["items"] else "NO MATCH"
+    tag = {"saved": " (saved)", "new": ""}[d["status"]]
+    sug = f"   did you mean: {', '.join(d['suggestions'])}?" if d["suggestions"] else ""
+    chk = f"   CHECK: {'; '.join(d['check'])}" if d["check"] else ""
+    return f"{n}. {d['line']}  ->  {shown} [{d['source']}]{tag}{sug}{chk}"
+
+
+# ---------- recipes (read only) ----------
+def scan(table, projection, names):
+    items, kwargs = [], {"ProjectionExpression": projection, "ExpressionAttributeNames": names}
+    while True:
+        resp = table.scan(**kwargs)
+        items += resp.get("Items", [])
+        if "LastEvaluatedKey" not in resp:
+            return items
+        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+
+
+def is_live(item):
+    """Live = shown on the site: visible is true and the recipe is not marked removed."""
+    return bool(item.get("visible")) and not item.get("remove")
+
+
+def read_lines(path):
+    p = Path(path)
+    return {l.strip() for l in p.read_text().splitlines() if l.strip()} if p.is_file() else set()
+
+
+def append_lines(path, lines):
+    have = read_lines(path)
+    new = [l for l in dict.fromkeys(lines) if l not in have]
+    if new:
+        with open(path, "a") as f:
+            f.write("".join(l + "\n" for l in new))
+    return len(new)
+
+
+# ---------- commands ----------
+def connect(a, explicit, loaded, recipes=False, ingredients=False):
+    region = need(a.region, "region", "DB_REGION_NAME", explicit, loaded)
+    if recipes:
+        need(a.recipe_table, "recipe table", "RECIPE_TABLE", explicit, loaded)
+    if ingredients:
+        need(a.ingredient_table, "ingredient table", "INGREDIENT_TABLE", explicit, loaded)
+    for t in (a.recipe_table if recipes else None, a.ingredient_table if ingredients else None):
+        if t and not TABLE_RE.match(t):
+            fail(1, f"invalid table name: {t}")
+    import boto3
+    return boto3.resource("dynamodb", region_name=region)
+
+
+def table_rows(db, name):
+    return scan(db.Table(name), "ingredient_id, #n", {"#n": "name"})
+
+
+def cmd_names(a, explicit, loaded):
+    db = connect(a, explicit, loaded, ingredients=True)
+    names = sorted({r["name"].strip() for r in table_rows(db, a.ingredient_table)
+                    if isinstance(r.get("name"), str) and r["name"].strip()}, key=str.lower)
+    if not names:
+        fail(2, f"no ingredient names found in '{a.ingredient_table}'")
+    Path(NAMES_FILE).write_text(json.dumps(names, indent=1, ensure_ascii=False) + "\n")
+    print(json.dumps({"count": len(names), "file": str(NAMES_FILE),
+                      "note": "large list: the reader has to read all of it" if len(names) > 3000 else None}))
+
+
+def cmd_pending(a, explicit, loaded):
+    if not 1 <= a.limit <= 200:
+        fail(1, "--limit must be between 1 and 200")
+    db = connect(a, explicit, loaded, recipes=True)
+    items = scan(db.Table(a.recipe_table), "recipe_id, #u, #n, #v, #r",
+                 {"#u": "url", "#n": "name", "#v": "visible", "#r": "remove"})
+    live = [i for i in items if is_live(i) and isinstance(i.get("url"), str) and URL_RE.match(i["url"].strip())]
+    if a.url:
+        if not URL_RE.match(a.url):
+            fail(1, "--url must start with http:// or https:// and have no spaces")
+        todo = [i for i in live if normalize_url(i["url"]) == normalize_url(a.url)]
+        if not todo:
+            fail(2, "no LIVE recipe has that URL (it is hidden, removed, or not in the table)")
+    else:
+        done = read_lines(PROCESSED_FILE)
+        todo = [i for i in live if a.redo or i["recipe_id"] not in done]
+    todo = sorted(todo, key=lambda i: i["recipe_id"])
+    batch = [{"recipe_id": i["recipe_id"], "name": i.get("name", ""), "url": i["url"].strip()} for i in todo[: a.limit]]
+    Path(PENDING_FILE).write_text(json.dumps(batch, indent=2) + "\n")
+    print(json.dumps({"recipes_total": len(items), "live_recipes": len(live), "already_read": len(read_lines(PROCESSED_FILE)),
+                      "pending_total": len(todo), "written": len(batch), "groups": -(-len(batch) // GROUP_SIZE),
+                      "file": str(PENDING_FILE)}))
+
+
+def cmd_merge(a, explicit, loaded):
+    try:
+        batch = clean_batch(json.loads(Path(a.file or BATCH_FILE).read_text()))
+    except (OSError, ValueError) as e:
+        fail(1, f"can't use {a.file or BATCH_FILE}: {e}")
+    db = connect(a, explicit, loaded, ingredients=True)
+    rows = table_rows(db, a.ingredient_table)
+    index = build_index(rows)
+    if not index:
+        fail(2, f"no usable rows (ingredient_id + name) in '{a.ingredient_table}'")
+    known_ids = {r["ingredient_id"] for r in rows if isinstance(r.get("ingredient_id"), str)}
+    saved = load_mapper()
+
+    groups, no_words = {}, []
+    for line, names in batch:
+        key = line_key(line)
+        if key:
+            groups.setdefault(key, []).append((line, names))
+        elif line not in no_words:
+            no_words.append(line)
+    fixed_keys = load_fixed()
+    decisions = [decide(m, index, saved.get(k), known_ids, fixed_keys.get(k)) for k, m in groups.items()]
+    review = []
+    for n, d in enumerate(decisions, 1):
+        d["n"] = n
+        review.append(review_row(n, d))
+    Path(REVIEW_FILE).write_text(json.dumps({"lines": decisions}, indent=2, ensure_ascii=False) + "\n")
+
+    written = marked = None
+    if a.apply:
+        entries = dict(saved)
+        for d in decisions:
+            if d["status"] == "new":
+                entries[d["key"]] = {k: d[k] for k in ("key", "line", "items", "ids", "source")}
+                entries[d["key"]]["updated"] = date.today().isoformat()
+        save_mapper(entries)
+        save_fixed({k: v for k, v in fixed_keys.items() if k not in {d["key"] for d in decisions}})   # now in the mapper
+        written = str(MAPPER_FILE)
+        if a.group:
+            try:
+                pend = json.loads(Path(PENDING_FILE).read_text())
+            except (OSError, ValueError):
+                fail(1, f"--group needs {PENDING_FILE} (run `pending` first)")
+            chunk = pend[(a.group - 1) * GROUP_SIZE: a.group * GROUP_SIZE]
+            if not chunk:
+                fail(1, f"no group {a.group} in pending.json")
+            marked = append_lines(PROCESSED_FILE, [r["recipe_id"] for r in chunk])
+    print(json.dumps({
+        "dry_run": not a.apply, "lines_in_batch": len(batch), "distinct_lines": len(decisions),
+        "new": sum(d["status"] == "new" for d in decisions), "saved_already": sum(d["status"] == "saved" for d in decisions),
+        "needs_check": sum(bool(d["check"]) for d in decisions),
+        "no_match": sum(not d["ids"] for d in decisions), "no_ingredient_words": no_words,
+        "written": written, "recipes_marked_read": marked, "review": review,
+    }, indent=2, ensure_ascii=False))
+
+
+def cmd_fix(a, explicit, loaded):
+    if bool(a.to) == bool(a.none):
+        fail(1, "use `fix N --to NAME` (repeat --to for several) or `fix N --none`")
+    batch_path = Path(a.file or BATCH_FILE)
+    try:
+        lines = json.loads(Path(REVIEW_FILE).read_text())["lines"]
+    except (OSError, ValueError, KeyError):
+        fail(1, f"no review file at {REVIEW_FILE}; run `merge` first")
+    L = next((x for x in lines if x.get("n") == a.n), None)
+    if not L:
+        fail(1, f"no line {a.n} in the last preview (it has {len(lines)} lines)")
+    try:
+        raw = json.loads(batch_path.read_text())
+        clean_batch(raw)
+    except (OSError, ValueError) as e:
+        fail(1, f"can't use {batch_path}: {e}")
+    names, ids = [], []
+    if a.to:
+        db = connect(a, explicit, loaded, ingredients=True)
+        rows = table_rows(db, a.ingredient_table)
+        found, unknown = resolve_names([t.strip() for t in a.to], build_index(rows))
+        if unknown:
+            close = suggest(unknown[0], [r["name"] for r in rows if isinstance(r.get("name"), str)])
+            fail(2, f"not an ingredient name in the table: {', '.join(unknown)}"
+                 + (f". Did you mean: {', '.join(close)}?" if close else ""))
+        names, ids = [e["name"] for e in found], [e["id"] for e in found]
+    # 1) the batch file is the corrected end result: every line that says the same thing gets the same items
+    changed = [e for e in raw if line_key(e["line"].strip()) == L["key"]]
+    if not changed:
+        fail(1, f"line {a.n} is not in {batch_path} any more; run `merge` again")
+    was = changed[0].get("items", [])
+    for e in changed:
+        e["items"] = names
+    batch_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
+    fixed = load_fixed()
+    fixed[L["key"]] = ids
+    save_fixed(fixed)
+    # 2) a line that is already saved in the mapper is corrected there too (your fix always wins)
+    entries, also_saved = load_mapper(), False
+    if L["key"] in entries:
+        entries[L["key"]].update(items=names, ids=ids, source="you", updated=date.today().isoformat())
+        save_mapper(entries)
+        also_saved = True
+    print(json.dumps({"fixed_line": L["line"], "now_means": names or "no ingredient", "was": was,
+                      "lines_updated_in_batch": len(changed), "batch_file": str(batch_path),
+                      "also_updated_saved_mapper": also_saved}, ensure_ascii=False))
+
+
+def cmd_forget(a, explicit, loaded):
+    entries = load_mapper()
+    key = line_key(a.phrase)
+    gone = entries.pop(key, None) is not None
+    if gone:
+        save_mapper(entries)
+    print(json.dumps({"forgot": gone, "key": key}))
+
+
+def build_parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--env-file", help="path to a .env file (default: project folder, then current folder)")
+    common.add_argument("--region", default=env_region())
+    common.add_argument("--recipe-table", default=os.getenv("RECIPE_TABLE"))
+    common.add_argument("--ingredient-table", default=os.getenv("INGREDIENT_TABLE"))
+    ap = argparse.ArgumentParser(description="Build a lookup of recipe ingredient lines -> your ingredient table.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("names", parents=[common], help="write your ingredient names to ingredient_names.json")
+    p.set_defaults(fn=cmd_names)
+    p = sub.add_parser("pending", parents=[common], help="list LIVE recipes whose pages haven't been read yet")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--redo", action="store_true", help="include recipes that were already read")
+    p.add_argument("--url", help="just this one live recipe")
+    p.set_defaults(fn=cmd_pending)
+    p = sub.add_parser("merge", parents=[common], help="preview (or --apply) ingredients_batch.json")
+    p.add_argument("--file", help="default: ingredients_batch.json")
+    p.add_argument("--apply", action="store_true", help="add new lines to ingredient_mapper.json")
+    p.add_argument("--group", type=int, help="with --apply: mark group N of pending.json as read")
+    p.set_defaults(fn=cmd_merge)
+    p = sub.add_parser("fix", parents=[common], help="correct one numbered line of the last preview")
+    p.add_argument("n", type=int)
+    p.add_argument("--file", help="the batch file to correct (default: ingredients_batch.json)")
+    p.add_argument("--to", action="append", metavar="NAME")
+    p.add_argument("--none", action="store_true")
+    p.set_defaults(fn=cmd_fix)
+    p = sub.add_parser("forget", parents=[common], help="delete a saved line")
+    p.add_argument("phrase")
+    p.set_defaults(fn=cmd_forget)
+    return ap
+
+
+def main(argv=None):
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--env-file")
+    explicit = pre.parse_known_args(argv)[0].env_file
+    loaded = load_env(explicit)          # before the parser reads its defaults from the environment
+    a = build_parser().parse_args(argv)
+    try:
+        a.fn(a, explicit, loaded)
+    except SystemExit:
+        raise
+    except Exception as e:  # AWS problems get a short, clear message instead of a traceback
+        from botocore.exceptions import BotoCoreError, ClientError
+        if isinstance(e, ClientError):
+            code = e.response["Error"]["Code"]
+            fail(2 if code == "ResourceNotFoundException" else 3,
+                 "a table was not found in this region" if code == "ResourceNotFoundException"
+                 else f"AWS error ({code}); re-running is safe")
+        if isinstance(e, BotoCoreError):
+            fail(3, f"{type(e).__name__}: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

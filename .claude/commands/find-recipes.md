@@ -6,6 +6,7 @@ allowed-tools: Agent, Task, Read, Grep, Bash(python3 scripts/insert_recipes.py:*
 Arguments for this run: $ARGUMENTS
 (`count` defaults to 30. `table=NAME` overrides `RECIPE_TABLE` from `.env`. If the arguments include
 `dry`, do the research only and skip steps 5 and 6.)
+(The subagent saves to the database itself using the insert script; see steps 3 and 5.)
 
 1. The table and region come from `.env` (`RECIPE_TABLE`, `DB_REGION_NAME`); never read `.env` yourself.
    If my arguments include `table=NAME`, NAME must match `^[A-Za-z0-9_.-]{3,255}$` or stop and tell me.
@@ -34,8 +35,8 @@ python3 scripts/insert_recipes.py --file recipes.json
 
 6. The script prints a JSON summary. Report: how many recipes were found, how many were saved
    (`saved`), which table (`table` in its output), the names saved (`new_names`), and the duplicates it skipped
-   (`duplicate_names`). Remind me the new recipes are saved hidden, and to run `/refresh-urls`
-   before the next search. If the script exits with an error, show me its message and stop.
+   (`duplicate_names`). Remind me the new recipes are saved hidden. Say how many URLs were added to
+   `existing_urls.txt` (`urls_file_added`); it stays current, so no `/refresh-urls` is needed before the next search. If the script exits with an error, show me its message and stop.
    `recipes.json` stays on disk, and re-running the script is safe because it skips duplicates.
 
 Never read, print, or write AWS credentials, and never look in `~/.aws`. If the script reports a

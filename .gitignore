@@ -2,3 +2,10 @@ existing_urls.txt
 recipes.json
 .env
 .env
+ingredient_mapper.json
+ingredient_names.json
+ingredients_batch.json
+processed.txt
+review.json
+pending.json
+fixed.json

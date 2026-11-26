@@ -1,4 +1,14 @@
-# My criteria
+# My criteria (edit these)
+
+## Taste
+- **Preferred cuisines (when none given):** Mediterranean, Mexican, Thai
+- **Always exclude ingredients:** peanuts, shellfish
+- **Shellfish-derived sauces:** oyster sauce counts as shellfish and is excluded. Fish sauce is allowed.
+  (Change this line if you want oyster sauce allowed.)
+- **Skill level:** beginner to intermediate
+- **Quality bar:** well-reviewed; ingredients are common at a regular grocery store
+- **Variety:** within a cuisine, cover different dishes and main ingredients;
+  don't pick near-identical recipes
 
 ## Source rules: independent food bloggers only
 
