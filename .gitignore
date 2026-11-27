@@ -9,3 +9,6 @@ processed.txt
 review.json
 pending.json
 fixed.json
+fill_batch.json
+fill_pending.json
+fill_review.json

@@ -163,28 +163,42 @@ def line_key(line):
 
 # ---------- your ingredient table ----------
 def build_index(rows):
-    """Table names as token sequences, longest first. `alts`: other rows sharing the same name."""
+    """Table names as token sequences, longest first. `alts`: other rows sharing the same name
+    (as text for CHECK notes; `alt_rows` keeps them as entries so they can be picked by exact name)."""
     index, seen = [], {}
     for r in sorted((r for r in rows if isinstance(r.get("ingredient_id"), str) and isinstance(r.get("name"), str)),
                     key=lambda r: (r["name"].lower(), r["ingredient_id"])):
         t = tuple(tokens(r["name"]))
         if not t:
             continue
+        entry = {"toks": t, "id": r["ingredient_id"], "name": r["name"], "alts": []}
         if t in seen:
             seen[t]["alts"].append(f"{r['name']} ({r['ingredient_id']})")
+            seen[t]["alt_rows"].append(entry)
             continue
-        seen[t] = {"toks": t, "id": r["ingredient_id"], "name": r["name"], "alts": []}
+        entry["alt_rows"] = []
+        seen[t] = entry
         index.append(seen[t])
     index.sort(key=lambda e: (-len(e["toks"]), e["name"].lower()))
     return index
 
 
+def all_rows(index):
+    """Every table row in the index, including rows that share a base name with another."""
+    return [x for e in index for x in [e] + e.get("alt_rows", [])]
+
+
 def resolve_names(names, index):
-    """Exact table names (any case, plurals ok) -> (entries found, names that are not in the table)."""
+    """Exact table names (any case, plurals ok) -> (entries found, names that are not in the table).
+    A full name such as 'Milk (Evaporated)' picks that exact row before falling back to the word match,
+    which ignores parentheses."""
     by_name = {e["toks"]: e for e in index}
+    by_full = {}
+    for e in all_rows(index):
+        by_full.setdefault(" ".join(e["name"].lower().split()), e)
     found, unknown = [], []
     for name in names:
-        e = by_name.get(tuple(tokens(name)))
+        e = by_full.get(" ".join(name.lower().split())) or by_name.get(tuple(tokens(name)))
         if e is None:
             unknown.append(name)
         elif e not in found:
@@ -293,7 +307,7 @@ def decide(members, index, saved, known_ids, fixed_ids=None):
         unknown += [u for u in unk if u not in unknown]
     ranked = sorted(set(answers), key=lambda a: (not a, -answers.count(a), answers.index(a)))  # a real answer beats an empty one
     reader = ranked[0] if ranked else ()
-    by_id = {e["id"]: e for e in index}
+    by_id = {e["id"]: e for e in all_rows(index)}
     script_hits, leftover = word_match(line, index)
     script = tuple(e["id"] for e in script_hits)
     check = []
