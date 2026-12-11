@@ -1,6 +1,6 @@
 ---
 description: Refresh known recipe URLs if needed, find new recipes from independent food bloggers, then insert into DynamoDB only after I approve
-argument-hint: cuisine=thai [count=30] [meal=dinner] [table=NAME] [refresh]
+argument-hint: cuisine=thai [count=30] [meal=dinner|seasoning] [table=NAME] [refresh]
 allowed-tools: Agent, Task, Read, Grep, Edit, Bash(python3 scripts/refresh_urls.py), Bash(python3 scripts/insert_recipes.py --file recipes.json:*)
 ---
 Arguments for this run: $ARGUMENTS
