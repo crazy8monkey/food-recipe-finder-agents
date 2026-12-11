@@ -3,7 +3,8 @@
 Ingredient mapper: builds a lookup of ingredient LINES (as printed on recipe web pages) -> ingredients from
 YOUR ingredient table. It only reads from DynamoDB. It never changes a recipe.
 
-    python3 scripts/mapper.py names                      # your ingredient names -> ingredient_names.json (for the reader)
+    python3 scripts/mapper.py names                      # your ingredient names -> ingredient_names.json (for the reader);
+                                                         # if the table changed since last time, live recipes become "not read" again
     python3 scripts/mapper.py pending --limit 20         # LIVE recipes not read yet -> pending.json
     python3 scripts/mapper.py pending --url https://...  # just that one live recipe
     python3 scripts/mapper.py merge                      # preview ingredients_batch.json (writes nothing)
@@ -409,8 +410,29 @@ def cmd_names(a, explicit, loaded):
                     if isinstance(r.get("name"), str) and r["name"].strip()}, key=str.lower)
     if not names:
         fail(2, f"no ingredient names found in '{a.ingredient_table}'")
+    old = None                                              # the names from the last run, if there was one
+    if Path(NAMES_FILE).is_file():
+        try:
+            data = json.loads(Path(NAMES_FILE).read_text())
+            old = {n for n in data if isinstance(n, str)} if isinstance(data, list) else None
+        except ValueError:
+            old = None
     Path(NAMES_FILE).write_text(json.dumps(names, indent=1, ensure_ascii=False) + "\n")
+    added = removed = []
+    reread = 0
+    if old is not None:
+        added = sorted(set(names) - old, key=str.lower)
+        removed = sorted(old - set(names), key=str.lower)
+        if added or removed:
+            # the table changed: forget which live recipes were read, so they are all read again (a slice per run)
+            reread = len(read_lines(PROCESSED_FILE))
+            if reread:
+                Path(PROCESSED_FILE).write_text("")
     print(json.dumps({"count": len(names), "file": str(NAMES_FILE),
+                      "changed": bool(added or removed),
+                      "added_total": len(added), "added": added[:10],
+                      "removed_total": len(removed), "removed": removed[:10],
+                      "live_recipes_to_read_again": reread,
                       "note": "large list: the reader has to read all of it" if len(names) > 3000 else None}))
 
 
