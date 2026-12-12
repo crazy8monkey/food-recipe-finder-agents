@@ -12,3 +12,4 @@ fixed.json
 fill_batch.json
 fill_pending.json
 fill_review.json
+fill_skipped.txt

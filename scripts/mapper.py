@@ -8,6 +8,7 @@ YOUR ingredient table. It only reads from DynamoDB. It never changes a recipe.
     python3 scripts/mapper.py pending --limit 20         # LIVE recipes not read yet -> pending.json
     python3 scripts/mapper.py pending --url https://...  # just that one live recipe
     python3 scripts/mapper.py merge                      # preview ingredients_batch.json (writes nothing)
+    python3 scripts/mapper.py merge --group 1            # same, also compared with group 1's known ingredients
     python3 scripts/mapper.py merge --apply --group 1    # add it to ingredient_mapper.json, mark group 1 of pending.json done
 
     python3 scripts/mapper.py fix 4 --to "Soy Sauce"     # correct line 4 of the last preview: edits ingredients_batch.json
@@ -24,6 +25,7 @@ every pick against the table (an unknown name is dropped and shown) and against 
 Output: ingredient_mapper.json, a list of { "line", "items", "ids", "source", "key", "updated" }.
   key     = what the line says without quantities ("2 teaspoons soy sauce" and "1 tbsp soy sauce" share one entry)
   source  = reader (the agent's pick), script (the script's word match, used when the reader picked nothing),
+            known (an ingredient already on a visible recipe, saved as its own name -> itself),
             you (your fix; always wins)
 Saved entries are never overwritten by a later batch; change one with `fix`.
 
@@ -31,6 +33,15 @@ Fixing: `fix N` rewrites the `items` of line N (and every line in the batch that
 ingredients_batch.json, so the batch file is always the corrected end result. The fix is remembered in fixed.json,
 so the preview shows it as `you` (only while the batch still holds that same answer), and `merge --apply` saves it to ingredient_mapper.json with source "you". If the
 line is already saved in ingredient_mapper.json, that entry is corrected too.
+
+Visible recipes' existing ingredients: `pending` also writes known_ingredients.json, one entry per recipe in
+pending.json (same order) with the ingredients already associated with that visible recipe in the database
+(`ingredients` = names, `ids` = ingredient_ids). The reader uses them as hints. `merge --group N` (preview or
+--apply) compares the batch with group N's entries: a line that maps to an ingredient none of those recipes has
+gets a CHECK note, and the output lists their known ingredients that no line matched. With --apply, those known
+ingredients are also migrated into ingredient_mapper.json (source "known": the ingredient's own name maps to
+itself, so later lines that say the same thing, minus quantities, map to it). It never overwrites an entry. The
+file is only used if it matches pending.json (same recipes, same order); run `pending` again if it doesn't.
 
 Only LIVE recipes (visible is true, remove not set) are ever listed for reading. Settings come from .env:
 RECIPE_TABLE, INGREDIENT_TABLE, DB_REGION_NAME. Exit codes: 0 ok, 1 bad input/settings, 2 table problem, 3 AWS error.
@@ -59,6 +70,7 @@ BATCH_FILE = ROOT / "ingredients_batch.json"
 REVIEW_FILE = ROOT / "review.json"
 FIXED_FILE = ROOT / "fixed.json"
 MAPPER_FILE = ROOT / "ingredient_mapper.json"
+KNOWN_FILE = ROOT / "known_ingredients.json"
 
 REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
@@ -297,7 +309,7 @@ def clean_batch(data):
     return out
 
 
-def decide(members, index, saved, known_ids, fixed_ids=None):
+def decide(members, index, saved, known_ids, fixed_ids=None, hint_ids=None):
     """Final answer for one key. members: [(line, reader names)]. Returns an entry dict + review info."""
     line = members[0][0]
     # what the reader said, validated against the table
@@ -343,6 +355,10 @@ def decide(members, index, saved, known_ids, fixed_ids=None):
     for e in script_hits:
         if e["alts"] and e["id"] in ids:
             check.append("another table row has the same name: " + "; ".join(e["alts"]))
+    if hint_ids and ids and source != "you":                # ingredients already on the group's visible recipes
+        odd = [by_id[i]["name"] for i in ids if i in by_id and i not in hint_ids]
+        if odd:
+            check.append("not among the ingredients already on these visible recipes: " + ", ".join(odd))
     return {"key": line_key(line), "line": line, "items": names, "ids": ids, "source": source,
             "status": status, "check": check,
             "suggestions": suggest(line, [e["name"] for e in index]) if not ids else []}
@@ -354,6 +370,31 @@ def review_row(n, d):
     sug = f"   did you mean: {', '.join(d['suggestions'])}?" if d["suggestions"] else ""
     chk = f"   CHECK: {'; '.join(d['check'])}" if d["check"] else ""
     return f"{n}. {d['line']}  ->  {shown} [{d['source']}]{tag}{sug}{chk}"
+
+
+def load_known_group(group):
+    """known_ingredients.json -> {ingredient_id: name} for the visible recipes of one group of pending.json,
+    or None if the file isn't there. An empty dict means those recipes have no ingredients yet."""
+    try:
+        data = json.loads(Path(KNOWN_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    chunk = data[(group - 1) * GROUP_SIZE: group * GROUP_SIZE]
+    try:                                                     # it must describe the same recipes as pending.json
+        pend = json.loads(Path(PENDING_FILE).read_text())[(group - 1) * GROUP_SIZE: group * GROUP_SIZE]
+    except (OSError, ValueError, TypeError):
+        return None
+    if [r.get("recipe_id") for r in chunk if isinstance(r, dict)] != [r.get("recipe_id") for r in pend if isinstance(r, dict)]:
+        return None                                          # stale: `pending` was run again since
+    names = {}
+    for r in chunk:
+        if isinstance(r, dict) and isinstance(r.get("ids"), list) and isinstance(r.get("ingredients"), list):
+            for i, n in zip(r["ids"], r["ingredients"]):
+                if isinstance(i, str) and isinstance(n, str):
+                    names[i] = n
+    return names
 
 
 # ---------- recipes (read only) ----------
@@ -439,8 +480,8 @@ def cmd_names(a, explicit, loaded):
 def cmd_pending(a, explicit, loaded):
     if not 1 <= a.limit <= 200:
         fail(1, "--limit must be between 1 and 200")
-    db = connect(a, explicit, loaded, recipes=True)
-    items = scan(db.Table(a.recipe_table), "recipe_id, #u, #n, #v, #r",
+    db = connect(a, explicit, loaded, recipes=True, ingredients=True)
+    items = scan(db.Table(a.recipe_table), "recipe_id, #u, #n, ingredients, #v, #r",
                  {"#u": "url", "#n": "name", "#v": "visible", "#r": "remove"})
     live = [i for i in items if is_live(i) and isinstance(i.get("url"), str) and URL_RE.match(i["url"].strip())]
     if a.url:
@@ -455,9 +496,19 @@ def cmd_pending(a, explicit, loaded):
     todo = sorted(todo, key=lambda i: i["recipe_id"])
     batch = [{"recipe_id": i["recipe_id"], "name": i.get("name", ""), "url": i["url"].strip()} for i in todo[: a.limit]]
     Path(PENDING_FILE).write_text(json.dumps(batch, indent=2) + "\n")
+    # what each of these visible recipes already has associated (ingredient_ids -> names), for the reader and `merge`
+    name_by_id = {r["ingredient_id"]: r["name"].strip() for r in table_rows(db, a.ingredient_table)
+                  if isinstance(r.get("ingredient_id"), str) and isinstance(r.get("name"), str) and r["name"].strip()}
+    known = []
+    for b, item in zip(batch, todo[: a.limit]):
+        raw = item.get("ingredients")
+        ids = [x for x in dict.fromkeys(i for i in raw if isinstance(i, str)) if x in name_by_id] if isinstance(raw, list) else []
+        known.append({"recipe_id": b["recipe_id"], "url": b["url"], "ingredients": [name_by_id[x] for x in ids], "ids": ids})
+    Path(KNOWN_FILE).write_text(json.dumps(known, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps({"recipes_total": len(items), "live_recipes": len(live), "already_read": len(read_lines(PROCESSED_FILE)),
                       "pending_total": len(todo), "written": len(batch), "groups": -(-len(batch) // GROUP_SIZE),
-                      "file": str(PENDING_FILE)}))
+                      "with_known_ingredients": sum(bool(k["ids"]) for k in known),
+                      "file": str(PENDING_FILE), "known_file": str(KNOWN_FILE)}))
 
 
 def cmd_merge(a, explicit, loaded):
@@ -472,6 +523,8 @@ def cmd_merge(a, explicit, loaded):
         fail(2, f"no usable rows (ingredient_id + name) in '{a.ingredient_table}'")
     known_ids = {r["ingredient_id"] for r in rows if isinstance(r.get("ingredient_id"), str)}
     saved = load_mapper()
+    known_names = load_known_group(a.group) if a.group else None     # {id: name} on this group's visible recipes
+    hint_ids = set(known_names) if known_names else None
 
     groups, no_words = {}, []
     for line, names in batch:
@@ -481,7 +534,18 @@ def cmd_merge(a, explicit, loaded):
         elif line not in no_words:
             no_words.append(line)
     fixed_keys = load_fixed()
-    decisions = [decide(m, index, saved.get(k), known_ids, fixed_keys.get(k)) for k, m in groups.items()]
+    decisions = [decide(m, index, saved.get(k), known_ids, fixed_keys.get(k), hint_ids) for k, m in groups.items()]
+    not_matched, known_new = [], {}
+    if known_names:
+        found = {i for d in decisions for i in d["ids"]}
+        not_matched = sorted((n for i, n in known_names.items() if i not in found), key=str.lower)
+        taken = set(saved) | {d["key"] for d in decisions}
+        for i, n in sorted(known_names.items(), key=lambda x: (x[1].lower(), x[0])):   # migrate into the mapper
+            k = line_key(n)
+            if k and k not in taken and i in known_ids:
+                taken.add(k)
+                known_new[k] = {"key": k, "line": n, "items": [n], "ids": [i], "source": "known",
+                                "updated": date.today().isoformat()}
     review = []
     for n, d in enumerate(decisions, 1):
         d["n"] = n
@@ -495,6 +559,7 @@ def cmd_merge(a, explicit, loaded):
             if d["status"] == "new":
                 entries[d["key"]] = {k: d[k] for k in ("key", "line", "items", "ids", "source")}
                 entries[d["key"]]["updated"] = date.today().isoformat()
+        entries.update(known_new)       # the visible recipes' own ingredients, as name -> itself (never overwrites)
         save_mapper(entries)
         save_fixed({k: v for k, v in fixed_keys.items() if k not in {d["key"] for d in decisions}})   # now in the mapper
         written = str(MAPPER_FILE)
@@ -512,6 +577,9 @@ def cmd_merge(a, explicit, loaded):
         "new": sum(d["status"] == "new" for d in decisions), "saved_already": sum(d["status"] == "saved" for d in decisions),
         "needs_check": sum(bool(d["check"]) for d in decisions),
         "no_match": sum(not d["ids"] for d in decisions), "no_ingredient_words": no_words,
+        "compared_with_known": bool(known_names),
+        "known_not_matched_total": len(not_matched), "known_not_matched": not_matched[:30],
+        "known_added_to_mapper" if a.apply else "known_to_add_to_mapper": len(known_new),
         "written": written, "recipes_marked_read": marked, "review": review,
     }, indent=2, ensure_ascii=False))
 
@@ -591,7 +659,7 @@ def build_parser():
     p = sub.add_parser("merge", parents=[common], help="preview (or --apply) ingredients_batch.json")
     p.add_argument("--file", help="default: ingredients_batch.json")
     p.add_argument("--apply", action="store_true", help="add new lines to ingredient_mapper.json")
-    p.add_argument("--group", type=int, help="with --apply: mark group N of pending.json as read")
+    p.add_argument("--group", type=int, help="group N of pending.json: compare with its recipes' known ingredients; with --apply also mark it as read")
     p.set_defaults(fn=cmd_merge)
     p = sub.add_parser("fix", parents=[common], help="correct one numbered line of the last preview")
     p.add_argument("n", type=int)
