@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Insert recipes from recipes.json into a DynamoDB table you name.
+Insert recipes from data/recipes.json into a DynamoDB table you name.
 
     python3 scripts/insert_recipes.py -i         # preview, ask, then insert (table/region from .env)
     python3 scripts/insert_recipes.py            # insert without asking
     python3 scripts/insert_recipes.py --table recipe_list --region us-east-1
-    python3 scripts/insert_recipes.py --table recipe_list_dev --file recipes.json --dry-run
+    python3 scripts/insert_recipes.py --table recipe_list_dev --file data/recipes.json --dry-run
 
 What it does
   1. validates every item in the file ({"name", "url", "blogger"})
@@ -14,7 +14,7 @@ What it does
      trailing slash / tracking params are ignored when comparing)
   4. inserts each new recipe with the same shape as upload_new_recipe
      (hidden: visible=False), never overwriting an existing item
-  5. appends the saved URLs to existing_urls.txt (if that file exists)
+  5. appends the saved URLs to data/existing_urls.txt (if that file exists)
   6. prints a JSON summary on stdout
 
 AWS credentials come from the normal boto3 sources (env vars, ~/.aws, a role).
@@ -40,7 +40,8 @@ except ImportError:
     sys.exit("error: python-dotenv is not installed. Run: pip install -r requirements.txt")
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"  # repo root
-URLS_PATH = Path(__file__).resolve().parent.parent / "existing_urls.txt"
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # generated files (gitignored)
+URLS_PATH = DATA_DIR / "existing_urls.txt"
 REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 
 
@@ -179,7 +180,7 @@ def load_known_keys(table) -> set:
 
 
 def append_urls(path, urls):
-    """Add newly saved URLs to existing_urls.txt (only if it exists, skipping ones already listed)."""
+    """Add newly saved URLs to data/existing_urls.txt (only if it exists, skipping ones already listed)."""
     path = Path(path)
     if not urls or not path.is_file():
         return 0
@@ -217,11 +218,11 @@ def main(argv=None):
     pre.add_argument("--env-file")
     explicit = pre.parse_known_args(argv)[0].env_file
     loaded = load_env(explicit)  # real environment variables win over .env files
-    ap = argparse.ArgumentParser(description="Insert recipes.json into a DynamoDB table.")
+    ap = argparse.ArgumentParser(description="Insert data/recipes.json into a DynamoDB table.")
     ap.add_argument("--table", default=os.getenv("RECIPE_TABLE"))
-    ap.add_argument("--file", default="recipes.json")
+    ap.add_argument("--file", default=str(DATA_DIR / "recipes.json"))
     ap.add_argument("--region", default=env_region())
-    ap.add_argument("--urls-file", default=str(URLS_PATH), help="list to append saved URLs to (default: existing_urls.txt in the repo root)")
+    ap.add_argument("--urls-file", default=str(URLS_PATH), help="list to append saved URLs to (default: data/existing_urls.txt in the repo root)")
     ap.add_argument("--env-file", help="path to a .env file (default: repo root, then current folder)")
     ap.add_argument("--dry-run", action="store_true", help="check and report, write nothing")
     ap.add_argument("-i", "--interactive", action="store_true",

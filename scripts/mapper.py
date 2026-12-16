@@ -3,26 +3,27 @@
 Ingredient mapper: builds a lookup of ingredient LINES (as printed on recipe web pages) -> ingredients from
 YOUR ingredient table. It only reads from DynamoDB. It never changes a recipe.
 
-    python3 scripts/mapper.py names                      # your ingredient names -> ingredient_names.json (for the reader);
+    python3 scripts/mapper.py sync                       # bring data/ingredient_mapper.json up to date with my current data (creates it if missing)
+    python3 scripts/mapper.py names                      # your ingredient names -> data/ingredient_names.json (for the reader);
                                                          # if the table changed since last time, live recipes become "not read" again
-    python3 scripts/mapper.py pending --limit 20         # LIVE recipes not read yet -> pending.json
+    python3 scripts/mapper.py pending --limit 20         # LIVE recipes not read yet -> data/pending.json
     python3 scripts/mapper.py pending --url https://...  # just that one live recipe
-    python3 scripts/mapper.py merge                      # preview ingredients_batch.json (writes nothing)
+    python3 scripts/mapper.py merge                      # preview data/ingredients_batch.json (writes nothing)
     python3 scripts/mapper.py merge --group 1            # same, also compared with group 1's known ingredients
-    python3 scripts/mapper.py merge --apply --group 1    # add it to ingredient_mapper.json, mark group 1 of pending.json done
+    python3 scripts/mapper.py merge --apply --group 1    # add it to data/ingredient_mapper.json, mark group 1 of data/pending.json done
 
-    python3 scripts/mapper.py fix 4 --to "Soy Sauce"     # correct line 4 of the last preview: edits ingredients_batch.json
+    python3 scripts/mapper.py fix 4 --to "Soy Sauce"     # correct line 4 of the last preview: edits data/ingredients_batch.json
     python3 scripts/mapper.py fix 3 --to "Shaoxing Wine" --to "Dry Sherry"
     python3 scripts/mapper.py fix 7 --none               # this line has no ingredient in my table
     python3 scripts/mapper.py forget "soy sauce"         # delete a saved line
 
-Input for `merge` (ingredients_batch.json, written by the ingredient-reader agent): a flat list.
+Input for `merge` (data/ingredients_batch.json, written by the ingredient-reader agent): a flat list.
     [ { "line": "2 teaspoons soy sauce", "items": ["Soy Sauce"] },
       { "line": "2 tablespoons oil", "items": [] } ]
-`items` are the reader's picks: exact ingredient names from your table (ingredient_names.json). The script checks
+`items` are the reader's picks: exact ingredient names from your table (data/ingredient_names.json). The script checks
 every pick against the table (an unknown name is dropped and shown) and against its own word matching.
 
-Output: ingredient_mapper.json, a list of { "line", "items", "ids", "source", "key", "updated" }.
+Output: data/ingredient_mapper.json, a list of { "line", "items", "ids", "source", "key", "updated" }.
   key     = what the line says without quantities ("2 teaspoons soy sauce" and "1 tbsp soy sauce" share one entry)
   source  = reader (the agent's pick), script (the script's word match, used when the reader picked nothing),
             known (an ingredient already on a visible recipe, saved as its own name -> itself),
@@ -30,18 +31,23 @@ Output: ingredient_mapper.json, a list of { "line", "items", "ids", "source", "k
 Saved entries are never overwritten by a later batch; change one with `fix`.
 
 Fixing: `fix N` rewrites the `items` of line N (and every line in the batch that says the same thing) in
-ingredients_batch.json, so the batch file is always the corrected end result. The fix is remembered in fixed.json,
-so the preview shows it as `you` (only while the batch still holds that same answer), and `merge --apply` saves it to ingredient_mapper.json with source "you". If the
-line is already saved in ingredient_mapper.json, that entry is corrected too.
+data/ingredients_batch.json, so the batch file is always the corrected end result. The fix is remembered in data/fixed.json,
+so the preview shows it as `you` (only while the batch still holds that same answer), and `merge --apply` saves it to data/ingredient_mapper.json with source "you". If the
+line is already saved in data/ingredient_mapper.json, that entry is corrected too.
 
-Visible recipes' existing ingredients: `pending` also writes known_ingredients.json, one entry per recipe in
-pending.json (same order) with the ingredients already associated with that visible recipe in the database
+Sync: `sync` makes data/ingredient_mapper.json match the data as it is now. Saved lines get their ingredient names
+refreshed by id (renames); a line whose ingredient was deleted is forgotten (a "you" fix keeps the ingredients
+that remain); every "known" entry is rebuilt from the ingredients on the visible recipes right now. Everything
+else (reader/script entries, your fixes) is kept. Missing file = created. Run it every time before using the mapper.
+
+Visible recipes' existing ingredients: `pending` also writes data/known_ingredients.json, one entry per recipe in
+data/pending.json (same order) with the ingredients already associated with that visible recipe in the database
 (`ingredients` = names, `ids` = ingredient_ids). The reader uses them as hints. `merge --group N` (preview or
 --apply) compares the batch with group N's entries: a line that maps to an ingredient none of those recipes has
 gets a CHECK note, and the output lists their known ingredients that no line matched. With --apply, those known
-ingredients are also migrated into ingredient_mapper.json (source "known": the ingredient's own name maps to
+ingredients are also migrated into data/ingredient_mapper.json (source "known": the ingredient's own name maps to
 itself, so later lines that say the same thing, minus quantities, map to it). It never overwrites an entry. The
-file is only used if it matches pending.json (same recipes, same order); run `pending` again if it doesn't.
+file is only used if it matches data/pending.json (same recipes, same order); run `pending` again if it doesn't.
 
 Only LIVE recipes (visible is true, remove not set) are ever listed for reading. Settings come from .env:
 RECIPE_TABLE, INGREDIENT_TABLE, DB_REGION_NAME. Exit codes: 0 ok, 1 bad input/settings, 2 table problem, 3 AWS error.
@@ -62,15 +68,16 @@ except ImportError:
     sys.exit("error: python-dotenv is not installed. Run: pip install -r requirements.txt")
 
 ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"  # generated files (gitignored)
 ENV_PATH = ROOT / ".env"
-NAMES_FILE = ROOT / "ingredient_names.json"
-PENDING_FILE = ROOT / "pending.json"
-PROCESSED_FILE = ROOT / "processed.txt"
-BATCH_FILE = ROOT / "ingredients_batch.json"
-REVIEW_FILE = ROOT / "review.json"
-FIXED_FILE = ROOT / "fixed.json"
-MAPPER_FILE = ROOT / "ingredient_mapper.json"
-KNOWN_FILE = ROOT / "known_ingredients.json"
+NAMES_FILE = DATA_DIR / "ingredient_names.json"
+PENDING_FILE = DATA_DIR / "pending.json"
+PROCESSED_FILE = DATA_DIR / "processed.txt"
+BATCH_FILE = DATA_DIR / "ingredients_batch.json"
+REVIEW_FILE = DATA_DIR / "review.json"
+FIXED_FILE = DATA_DIR / "fixed.json"
+MAPPER_FILE = DATA_DIR / "ingredient_mapper.json"
+KNOWN_FILE = DATA_DIR / "known_ingredients.json"
 
 REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
@@ -248,7 +255,7 @@ def suggest(line, names, n=3):
 
 # ---------- the mapper file ----------
 def load_mapper(path=None):
-    """ingredient_mapper.json -> {key: entry}. Missing file = empty."""
+    """data/ingredient_mapper.json -> {key: entry}. Missing file = empty."""
     p = Path(path or MAPPER_FILE)
     if not p.is_file():
         return {}
@@ -275,7 +282,7 @@ def save_mapper(entries, path=None):
 
 
 def load_fixed():
-    """fixed.json: {key: [ingredient_ids]} for fixes made on the current batch."""
+    """data/fixed.json: {key: [ingredient_ids]} for fixes made on the current batch."""
     p = Path(FIXED_FILE)
     try:
         data = json.loads(p.read_text()) if p.is_file() else {}
@@ -373,7 +380,7 @@ def review_row(n, d):
 
 
 def load_known_group(group):
-    """known_ingredients.json -> {ingredient_id: name} for the visible recipes of one group of pending.json,
+    """data/known_ingredients.json -> {ingredient_id: name} for the visible recipes of one group of data/pending.json,
     or None if the file isn't there. An empty dict means those recipes have no ingredients yet."""
     try:
         data = json.loads(Path(KNOWN_FILE).read_text())
@@ -382,7 +389,7 @@ def load_known_group(group):
     if not isinstance(data, list):
         return None
     chunk = data[(group - 1) * GROUP_SIZE: group * GROUP_SIZE]
-    try:                                                     # it must describe the same recipes as pending.json
+    try:                                                     # it must describe the same recipes as data/pending.json
         pend = json.loads(Path(PENDING_FILE).read_text())[(group - 1) * GROUP_SIZE: group * GROUP_SIZE]
     except (OSError, ValueError, TypeError):
         return None
@@ -570,7 +577,7 @@ def cmd_merge(a, explicit, loaded):
                 fail(1, f"--group needs {PENDING_FILE} (run `pending` first)")
             chunk = pend[(a.group - 1) * GROUP_SIZE: a.group * GROUP_SIZE]
             if not chunk:
-                fail(1, f"no group {a.group} in pending.json")
+                fail(1, f"no group {a.group} in data/pending.json")
             marked = append_lines(PROCESSED_FILE, [r["recipe_id"] for r in chunk])
     print(json.dumps({
         "dry_run": not a.apply, "lines_in_batch": len(batch), "distinct_lines": len(decisions),
@@ -641,6 +648,62 @@ def cmd_forget(a, explicit, loaded):
     print(json.dumps({"forgot": gone, "key": key}))
 
 
+def cmd_sync(a, explicit, loaded):
+    """Bring data/ingredient_mapper.json in line with the ingredient table and the visible recipes as they are now."""
+    db = connect(a, explicit, loaded, recipes=True, ingredients=True)
+    name_by_id = {r["ingredient_id"]: r["name"].strip() for r in table_rows(db, a.ingredient_table)
+                  if isinstance(r.get("ingredient_id"), str) and isinstance(r.get("name"), str) and r["name"].strip()}
+    if not name_by_id:
+        fail(2, f"no usable rows (ingredient_id + name) in '{a.ingredient_table}'")
+    today = date.today().isoformat()
+    created = not Path(MAPPER_FILE).is_file()
+    entries = load_mapper()
+    out, old_known = {}, {}
+    renamed = dropped = trimmed = 0
+    attention = []
+    for k, e in entries.items():
+        if e.get("source") == "known":                       # rebuilt below from the visible recipes
+            old_known[k] = e
+            continue
+        ids = [i for i in e.get("ids", []) if isinstance(i, str)]
+        alive = [i for i in ids if i in name_by_id]
+        if len(alive) == len(ids):                           # every ingredient still exists: refresh the names
+            names = [name_by_id[i] for i in alive]
+            if ids and names != e.get("items"):
+                renamed += 1
+                e = {**e, "items": names, "updated": today}
+            out[k] = e
+        elif e.get("source") == "you" and alive:             # your fix lost some ingredients: keep the rest
+            trimmed += 1
+            out[k] = {**e, "ids": alive, "items": [name_by_id[i] for i in alive], "updated": today}
+            its = e.get("items", [])
+            lost = [n for i, n in zip(ids, its) if i not in name_by_id] if len(its) == len(ids) else []
+            attention.append(f"{e['line']}  (your fix lost {', '.join(lost) or str(len(ids) - len(alive)) + ' ingredient(s)'}: no longer in the table)")
+        else:                                                # its ingredient was deleted: forget the line
+            dropped += 1
+            attention.append(f"{e['line']}  (was: {', '.join(e.get('items', [])) or 'none'}; ingredient no longer in the table)")
+    # the ingredients that visible recipes have right now: each one's own name -> itself
+    items = scan(db.Table(a.recipe_table), "recipe_id, ingredients, #v, #r", {"#v": "visible", "#r": "remove"})
+    on_live = {i for it in items if is_live(it) and isinstance(it.get("ingredients"), list)
+               for i in it["ingredients"] if isinstance(i, str) and i in name_by_id}
+    known = {}
+    for i in sorted(on_live, key=lambda i: (name_by_id[i].lower(), i)):
+        k = line_key(name_by_id[i])
+        if k and k not in out and k not in known:
+            old = old_known.get(k)
+            same = old and old.get("ids") == [i] and old.get("items") == [name_by_id[i]]
+            known[k] = old if same else {"key": k, "line": name_by_id[i], "items": [name_by_id[i]], "ids": [i],
+                                         "source": "known", "updated": today}
+    out.update(known)
+    changed = created or out != entries
+    if changed and not a.dry_run:
+        save_mapper(out)
+    print(json.dumps({"dry_run": a.dry_run, "file": str(MAPPER_FILE), "created": created, "changed": changed,
+                      "entries": len(out), "names_refreshed": renamed, "forgotten": dropped, "your_fixes_trimmed": trimmed,
+                      "known_before": len(old_known), "known_now": len(known),
+                      "needs_attention_total": len(attention), "needs_attention": attention[:20]}, ensure_ascii=False))
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--env-file", help="path to a .env file (default: project folder, then current folder)")
@@ -649,24 +712,27 @@ def build_parser():
     common.add_argument("--ingredient-table", default=os.getenv("INGREDIENT_TABLE"))
     ap = argparse.ArgumentParser(description="Build a lookup of recipe ingredient lines -> your ingredient table.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("names", parents=[common], help="write your ingredient names to ingredient_names.json")
+    p = sub.add_parser("names", parents=[common], help="write your ingredient names to data/ingredient_names.json")
     p.set_defaults(fn=cmd_names)
     p = sub.add_parser("pending", parents=[common], help="list LIVE recipes whose pages haven't been read yet")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--redo", action="store_true", help="include recipes that were already read")
     p.add_argument("--url", help="just this one live recipe")
     p.set_defaults(fn=cmd_pending)
-    p = sub.add_parser("merge", parents=[common], help="preview (or --apply) ingredients_batch.json")
-    p.add_argument("--file", help="default: ingredients_batch.json")
-    p.add_argument("--apply", action="store_true", help="add new lines to ingredient_mapper.json")
-    p.add_argument("--group", type=int, help="group N of pending.json: compare with its recipes' known ingredients; with --apply also mark it as read")
+    p = sub.add_parser("merge", parents=[common], help="preview (or --apply) data/ingredients_batch.json")
+    p.add_argument("--file", help="default: data/ingredients_batch.json")
+    p.add_argument("--apply", action="store_true", help="add new lines to data/ingredient_mapper.json")
+    p.add_argument("--group", type=int, help="group N of data/pending.json: compare with its recipes' known ingredients; with --apply also mark it as read")
     p.set_defaults(fn=cmd_merge)
     p = sub.add_parser("fix", parents=[common], help="correct one numbered line of the last preview")
     p.add_argument("n", type=int)
-    p.add_argument("--file", help="the batch file to correct (default: ingredients_batch.json)")
+    p.add_argument("--file", help="the batch file to correct (default: data/ingredients_batch.json)")
     p.add_argument("--to", action="append", metavar="NAME")
     p.add_argument("--none", action="store_true")
     p.set_defaults(fn=cmd_fix)
+    p = sub.add_parser("sync", parents=[common], help="update data/ingredient_mapper.json from the ingredient table and visible recipes (creates it if missing)")
+    p.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
+    p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("forget", parents=[common], help="delete a saved line")
     p.add_argument("phrase")
     p.set_defaults(fn=cmd_forget)

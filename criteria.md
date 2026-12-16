@@ -3,7 +3,12 @@
 ## Taste
 No restrictions. Any cuisine, any ingredients, any skill level.
 
-- **Quality bar:** well-reviewed.
+- **Quality bar:** a mix of popularity. Roughly a third each:
+  - **Popular:** many reviews or comments, high ratings, or clearly a blogger's signature recipe.
+  - **Moderately known:** some reviews or comments with a good rating.
+  - **Hidden gems:** few or no reviews yet, but a clear, complete recipe with good photos and
+    detailed steps from a blogger who obviously cooks.
+  Never include a recipe whose reviews or comments are mostly negative.
 - **Variety:** within a cuisine, cover different dishes and main ingredients;
   don't pick near-identical recipes.
 

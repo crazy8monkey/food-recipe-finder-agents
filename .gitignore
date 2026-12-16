@@ -1,15 +1,11 @@
-existing_urls.txt
-recipes.json
+# secrets
 .env
-.env
-ingredient_mapper.json
-ingredient_names.json
-ingredients_batch.json
-processed.txt
-review.json
-pending.json
-fixed.json
-fill_batch.json
-fill_pending.json
-fill_review.json
-fill_skipped.txt
+
+# generated working files (scripts and agents write here)
+data/*
+!data/.gitkeep
+
+# OS / Python
+.DS_Store
+__pycache__/
+*.pyc
