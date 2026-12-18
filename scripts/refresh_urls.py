@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Save every recipe URL in your DynamoDB table to data/existing_urls.txt (one per line).
+Save every recipe URL in your DynamoDB table to data/recipes/existing_urls.txt (one per line).
 
     python3 scripts/refresh_urls.py
     python3 scripts/refresh_urls.py --table recipe_list_dev
@@ -90,7 +90,7 @@ def main(argv=None):
     ap.add_argument("--table", default=os.getenv("RECIPE_TABLE"))
     ap.add_argument("--region", default=env_region())
     ap.add_argument("--env-file", help="path to a .env file (default: repo root, then current folder)")
-    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "data" / "existing_urls.txt"))
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "data" / "recipes" / "existing_urls.txt"))
     a = ap.parse_args(argv)
 
     if not a.table or a.table == "CHANGE-ME":
@@ -111,6 +111,7 @@ def main(argv=None):
     except BotoCoreError as e:
         fail(3, f"{type(e).__name__}: {e}")
 
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w") as f:
         f.write("".join(u + "\n" for u in urls))
     print(f"{len(urls)} URLs saved to {a.out} from {a.table}")

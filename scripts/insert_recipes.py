@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Insert recipes from data/recipes.json into a DynamoDB table you name.
+Insert recipes from data/recipes/recipes.json into a DynamoDB table you name.
 
     python3 scripts/insert_recipes.py -i         # preview, ask, then insert (table/region from .env)
     python3 scripts/insert_recipes.py            # insert without asking
     python3 scripts/insert_recipes.py --table recipe_list --region us-east-1
-    python3 scripts/insert_recipes.py --table recipe_list_dev --file data/recipes.json --dry-run
+    python3 scripts/insert_recipes.py --table recipe_list_dev --file data/recipes/recipes.json --dry-run
 
 What it does
   1. validates every item in the file ({"name", "url", "blogger"})
@@ -13,8 +13,9 @@ What it does
   3. scans the table's existing URLs and skips duplicates (www / http vs https /
      trailing slash / tracking params are ignored when comparing)
   4. inserts each new recipe with the same shape as upload_new_recipe
-     (hidden: visible=False), never overwriting an existing item
-  5. appends the saved URLs to data/existing_urls.txt (if that file exists)
+     (hidden: visible=False) plus updated_at (ISO 8601 UTC, e.g. 2026-12-17T14:05:09Z),
+     never overwriting an existing item
+  5. appends the saved URLs to data/recipes/existing_urls.txt (if that file exists)
   6. prints a JSON summary on stdout
 
 AWS credentials come from the normal boto3 sources (env vars, ~/.aws, a role).
@@ -30,6 +31,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse
@@ -41,7 +43,8 @@ except ImportError:
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"  # repo root
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # generated files (gitignored)
-URLS_PATH = DATA_DIR / "existing_urls.txt"
+RECIPES_DIR = DATA_DIR / "recipes"
+URLS_PATH = RECIPES_DIR / "existing_urls.txt"
 REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 
 
@@ -147,8 +150,13 @@ def plan(items, known_keys):
     return to_save, dupes, invalid
 
 
+def utc_now_iso() -> str:
+    """ISO 8601 UTC, whole seconds, Z suffix: 2026-12-17T14:05:09Z (sorts correctly as text)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def build_item(name: str, url: str, blogger: str) -> dict:
-    """Same shape as upload_new_recipe(). New recipes start hidden."""
+    """Same shape as upload_new_recipe(), plus updated_at. New recipes start hidden."""
     return dict(
         recipe_id=str(uuid.uuid4()),
         name=name,
@@ -161,6 +169,7 @@ def build_item(name: str, url: str, blogger: str) -> dict:
         attribution=blogger,
         categories=[],
         ingredients=[],
+        updated_at=utc_now_iso(),
     )
 
 
@@ -180,7 +189,7 @@ def load_known_keys(table) -> set:
 
 
 def append_urls(path, urls):
-    """Add newly saved URLs to data/existing_urls.txt (only if it exists, skipping ones already listed)."""
+    """Add newly saved URLs to data/recipes/existing_urls.txt (only if it exists, skipping ones already listed)."""
     path = Path(path)
     if not urls or not path.is_file():
         return 0
@@ -218,11 +227,11 @@ def main(argv=None):
     pre.add_argument("--env-file")
     explicit = pre.parse_known_args(argv)[0].env_file
     loaded = load_env(explicit)  # real environment variables win over .env files
-    ap = argparse.ArgumentParser(description="Insert data/recipes.json into a DynamoDB table.")
+    ap = argparse.ArgumentParser(description="Insert data/recipes/recipes.json into a DynamoDB table.")
     ap.add_argument("--table", default=os.getenv("RECIPE_TABLE"))
-    ap.add_argument("--file", default=str(DATA_DIR / "recipes.json"))
+    ap.add_argument("--file", default=str(RECIPES_DIR / "recipes.json"))
     ap.add_argument("--region", default=env_region())
-    ap.add_argument("--urls-file", default=str(URLS_PATH), help="list to append saved URLs to (default: data/existing_urls.txt in the repo root)")
+    ap.add_argument("--urls-file", default=str(URLS_PATH), help="list to append saved URLs to (default: data/recipes/existing_urls.txt in the repo root)")
     ap.add_argument("--env-file", help="path to a .env file (default: repo root, then current folder)")
     ap.add_argument("--dry-run", action="store_true", help="check and report, write nothing")
     ap.add_argument("-i", "--interactive", action="store_true",

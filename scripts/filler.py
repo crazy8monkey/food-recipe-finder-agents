@@ -3,23 +3,23 @@
 Recipe ingredient filler: for recipes that are NOT visible and have EMPTY ingredients, match the ingredient
 lines on the recipe's web page to YOUR ingredient table and save the matched ingredient_ids on the recipe.
 
-    python3 scripts/filler.py pending --limit 10          # hidden recipes with empty ingredients -> data/fill_pending.json
+    python3 scripts/filler.py pending --limit 10          # hidden recipes with empty ingredients -> data/ingredients/fill/fill_pending.json
     python3 scripts/filler.py pending --url https://...   # just that one recipe
-    python3 scripts/filler.py match                        # preview data/fill_batch.json (writes nothing)
+    python3 scripts/filler.py match                        # preview data/ingredients/fill/fill_batch.json (writes nothing)
     python3 scripts/filler.py match --apply                # save the ingredient_ids on each recipe
-    python3 scripts/filler.py fix 4 --to "Soy Sauce"       # correct line 4 of the last preview (edits data/fill_batch.json)
+    python3 scripts/filler.py fix 4 --to "Soy Sauce"       # correct line 4 of the last preview (edits data/ingredients/fill/fill_batch.json)
     python3 scripts/filler.py fix 7 --none
 
-Input for `match` (data/fill_batch.json, written by the ingredient-reader agent in by-recipe mode), one entry per recipe:
+Input for `match` (data/ingredients/fill/fill_batch.json, written by the ingredient-reader agent in by-recipe mode), one entry per recipe:
     {"recipes": [{"url": "https://site.com/r/",
                   "ingredients": [{"line": "2 teaspoons soy sauce", "items": ["Soy Sauce"]},
                                   {"line": "2 tablespoons oil", "items": []}]}],
      "failed": ["urls whose page could not be read"]}
-`items` are exact names from your ingredient table (data/ingredient_names.json, written by `mapper.py names`).
+`items` are exact names from your ingredient table (data/ingredients/ingredient_names.json, written by `mapper.py names`).
 
-How each line is decided (same engine as mapper.py): your saved fixes and lines already in data/ingredient_mapper.json
+How each line is decided (same engine as mapper.py): your saved fixes and lines already in data/ingredients/ingredient_mapper.json
 win; otherwise the reader's picks (checked against the table); otherwise the script's word match. Every row is
-numbered so you can fix it. New lines are added to data/ingredient_mapper.json when you apply.
+numbered so you can fix it. New lines are added to data/ingredients/ingredient_mapper.json when you apply.
 
 Safety: a recipe is only changed if it is hidden (visible is not true), not removed, and its `ingredients` is empty.
 This is re-checked by the database itself at the moment of saving. visible is never changed. A recipe is only saved
@@ -39,10 +39,12 @@ import mapper as mp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"  # generated files (gitignored)
-PENDING_FILE = DATA_DIR / "fill_pending.json"
-BATCH_FILE = DATA_DIR / "fill_batch.json"
-REVIEW_FILE = DATA_DIR / "fill_review.json"
-SKIPPED_FILE = DATA_DIR / "fill_skipped.txt"
+FILL_DIR = DATA_DIR / "ingredients" / "fill"       # this script's working files
+PENDING_FILE = FILL_DIR / "fill_pending.json"
+BATCH_FILE = FILL_DIR / "fill_batch.json"
+REVIEW_FILE = FILL_DIR / "fill_review.json"
+SKIPPED_FILE = FILL_DIR / "fill_skipped.txt"
+FILL_DIR.mkdir(parents=True, exist_ok=True)
 MAX_RECIPES = 25
 
 
@@ -282,14 +284,14 @@ def build_parser():
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--url", help="just this one recipe")
     p.set_defaults(fn=cmd_pending)
-    p = sub.add_parser("match", parents=[common], help="preview (or --apply) data/fill_batch.json")
-    p.add_argument("--file", help="default: data/fill_batch.json")
+    p = sub.add_parser("match", parents=[common], help="preview (or --apply) data/ingredients/fill/fill_batch.json")
+    p.add_argument("--file", help="default: data/ingredients/fill/fill_batch.json")
     p.add_argument("--apply", action="store_true", help="save the ingredient_ids on the recipes")
     p.add_argument("--min-coverage", type=float, default=0.5, help="share of lines that must map to save a recipe (default 0.5)")
     p.set_defaults(fn=cmd_match)
     p = sub.add_parser("fix", parents=[common], help="correct one numbered line of the last preview")
     p.add_argument("n", type=int)
-    p.add_argument("--file", help="the batch file to correct (default: data/fill_batch.json)")
+    p.add_argument("--file", help="the batch file to correct (default: data/ingredients/fill/fill_batch.json)")
     p.add_argument("--to", action="append", metavar="NAME")
     p.add_argument("--none", action="store_true")
     p.set_defaults(fn=cmd_fix)
