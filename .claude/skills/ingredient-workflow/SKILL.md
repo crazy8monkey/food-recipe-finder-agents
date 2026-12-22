@@ -45,7 +45,7 @@ and agents only read the pages the script couldn't. Each run only does new or ch
              writes ──► data/ingredients/snapshot/rules_proposed-K.json
                     │
                     ▼
-          you: snapshot.py rules-check --groups R ──► rules_final.json (the final rules) → show me, ask
+          you: snapshot.py rules-check --groups R ──► rules_final.json (final rules + rules to remove) → show me, ask
                only after my yes: snapshot.py rules-apply ──► ingredient_mapper.json (backup first)
                                   snapshot.py build --groups 0 ──► compares again with the rules
                     │
@@ -157,10 +157,12 @@ everything else.
 python3 scripts/snapshot.py rules-input
 ```
 
-It collects every one of those lines across the whole snapshot (my own fixes left out), ranks them by how
+It collects every one of those lines across the whole snapshot (my own fixes left out), plus every saved
+rule (source `rule`) whose line is on a page read in this run (step 2), as `review_rule`, so the rule makers
+can keep or update it, ranks them by how
 many recipes they're in, and splits them into groups of 150: `data/ingredients/snapshot/rules_input-K.json`
-for K = 1…R, where R is `groups`. If `candidates` is 0, tell me there's nothing to make rules for and go to step 4.
-Otherwise tell me in one line: `candidates`, how many are `in_one_recipe_only`, and `groups`.
+for K = 1…R, where R is `groups`. If `candidates` is 0, tell me there's nothing to make new rules for, skip
+3b, and run 3c with `--groups 0` (it still finds saved rules to remove). Otherwise tell me in one line: `candidates`, how many are `in_one_recipe_only`, `rules_to_review`, and `groups`.
 
 **3b. Rule makers (parallel).** Launch one `ingredient-rule-maker` subagent per group, K = 1…R, **in a
 single message** so they run at the same time; if R is more than 20, launch them in waves of 20 (one
@@ -184,20 +186,28 @@ candidates of that rule maker's group, my fixes are never touched), one per key,
 would change. Rules with a warning (more differences added than fixed, or recipes that match today would
 stop matching) are numbered last. Rules already saved exactly like this are marked `already applied`.
 Nothing is saved yet. A group whose file is missing or broken only loses its own rules (`failed_groups`).
+It also lists, in `remove` (numbered after the rules), every saved rule (source `rule` only, never my
+fixes) that steps 1 and 2 no longer support: its page line isn't on any page of a recipe still in the
+snapshot (visible or hidden), or an ingredient it maps to is no longer in my ingredient table. A saved
+rule a rule maker updated in this run is never in `remove` (the update replaces it).
 If it exits with an error, show it and stop. Then read `rules_final.json` (data only) and show me:
 - a table of the final rules, by their number `n`: key, sample line, ingredients (`[]` = no ingredient),
-  `action` (add, change with what it maps to `now`, or already saved), confidence, and from `effect`:
+  `action` (add, change with what it maps to `now` — a change to a saved rule is an update from the
+  review — or already saved), confidence, and from `effect`:
   recipes, differences fixed and added, recipes now matching and no longer matching. Mark the rules with
   a `warning` and show their warning. More than 40 rules: show every rule with a warning plus the 40 that
   fix the most, and say the rest are in `rules_final.json`.
-- `totals`: rules (high, medium, no ingredient, already applied), differences before → after, unmapped
+- the rules to remove, by their number `n`: key, ingredients, and `why` (more than 40: the first 40, and
+  the count)
+- `totals`: rules (high, medium, no ingredient, already applied), `to_remove`, differences before → after, unmapped
   lines before → after, `status_changes`
 - every `rejected` rule with its reason, in one line each (more than 20: the first 20, and the count)
 - any `failed_groups`
 
-If every rule is `already applied`, tell me there's nothing new to save and go to step 4. Otherwise ask me, as
-the last paragraph of your message, whether to save these final rules into
-`data/ingredients/ingredient_mapper.json`, all of them or all except the numbers I name. **Stop and wait
+If every rule is `already applied` and `remove` is empty, tell me there's nothing new to save and go to step 4.
+Otherwise ask me, as the last paragraph of your message, whether to save these final rules into
+`data/ingredients/ingredient_mapper.json` and remove the listed rules from it, all of them or all except
+the numbers I name. **Stop and wait
 for my answer.** Anything other than a clear yes (with or without numbers to leave out) is a no: then
 tell me the proposals stay in the `rules_proposed-K.json` files and go to step 4.
 
@@ -209,10 +219,11 @@ python3 scripts/snapshot.py rules-apply
 python3 scripts/snapshot.py rules-apply --skip N --skip M
 ```
 
-It saves the final rules from `rules_final.json`, never anything else. It refuses if the proposals
+It saves the final rules from `rules_final.json` and removes the rules listed in its `remove`, never
+anything else (a rule to remove that changed in the mapper since 3c is refused, not removed). It refuses if the proposals
 changed since the final rules were made (then run 3c again and ask again) or if they were already applied.
-It backs up the mapper first and records each rule's `status` (applied, skipped, refused) in
-`rules_final.json`, which stays as the record of this run. Tell me `applied`, `skipped`, any `refused`,
+It backs up the mapper first and records each rule's `status` (applied, removed, skipped, refused) in
+`rules_final.json`, which stays as the record of this run. Tell me `applied`, `removed`, `skipped`, any `refused`,
 and the `backup` file. Then run exactly:
 
 ```bash

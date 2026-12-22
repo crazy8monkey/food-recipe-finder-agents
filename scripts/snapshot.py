@@ -20,8 +20,9 @@ updated_at on visible recipes, which /ingredient-workflow's syncer runs automati
     python3 scripts/snapshot.py stamp --dry-run      # how many visible recipes have no updated_at (no database)
     python3 scripts/snapshot.py stamp --yes          # WRITES: sets updated_at on those recipes only, if still missing
     python3 scripts/snapshot.py rules-input          # every line that needs a mapping rule -> rules_input-K.json groups
-    python3 scripts/snapshot.py rules-check --groups 4   # merge + validate rules_proposed-K.json -> rules_final.json, with each rule's effect
-    python3 scripts/snapshot.py rules-apply --skip 3 # save the final rules (minus 3) into ingredient_mapper.json
+    python3 scripts/snapshot.py rules-check --groups 4   # merge + validate rules_proposed-K.json -> rules_final.json, with each rule's effect,
+                                                     # plus saved rules whose line/ingredient no longer exists
+    python3 scripts/snapshot.py rules-apply --skip 3 # save the final rules and drop the stale ones (minus 3) in ingredient_mapper.json
 
 Storage: data/ingredients/snapshot/snapshot.db (SQLite). Every step updates rows instead of rewriting big files, so a
 run's cost depends on what changed, not on the size of the table.
@@ -1222,7 +1223,8 @@ def base_matcher(con):
 
 def cmd_rules_input(a, explicit, loaded):
     """Every page line in the snapshot that maps to nothing, or to an ingredient the recipe doesn't have in
-    my data, with what my data has instead in those same recipes; ranked, then split into groups of
+    my data, with what my data has instead in those same recipes, plus every saved rule whose line is on a
+    page read in this run (problem "review_rule", to keep or update); ranked, then split into groups of
     RULE_GROUP_SIZE, one per rule-maker agent."""
     con = open_db()
     matcher = base_matcher(con)
@@ -1269,15 +1271,55 @@ def cmd_rules_input(a, explicit, loaded):
             if len(s) < 3 and l["line"] not in s:
                 s.append(l["line"])
             instead.setdefault(k, Counter())
+    # saved rules whose line is on a page read in this run (step 2): sent back to the rule makers to keep or update
+    rule_keys = {k for k, e in matcher.saved.items() if e.get("source") == "rule"} - set(support)
+    review, run = set(), current_run(con)
+    if rule_keys and run:
+        for (lines_json,) in con.execute(
+                """SELECT lines_json FROM pages WHERE run=? AND status='ok' AND (recipe_id IN (SELECT recipe_id FROM recipes)
+                   OR recipe_id IN (SELECT recipe_id FROM hidden))""", (run,)):
+            review.update(k for k in (mp.line_key(l["line"]) for l in json.loads(lines_json)) if k in rule_keys)
+    agrees = {k: Counter() for k in review}
+    if review:
+        for rid, lines_json, db_json, db_only_json, is_hidden in con.execute(
+                """SELECT p.recipe_id, p.lines_json, r.db_json, s.db_only_json, h.recipe_id IS NOT NULL
+                   FROM pages p LEFT JOIN recipes r ON r.recipe_id=p.recipe_id AND r.url_key=p.url_key
+                   LEFT JOIN results s ON s.recipe_id=p.recipe_id
+                   LEFT JOIN hidden h ON h.recipe_id=p.recipe_id AND h.url_key=p.url_key
+                   WHERE p.status='ok' AND (r.recipe_id IS NOT NULL OR h.recipe_id IS NOT NULL)"""):
+            seen = set()
+            for l in json.loads(lines_json):
+                k = mp.line_key(l["line"])
+                if k not in review or k in seen:
+                    continue
+                seen.add(k)
+                support[k] += 1
+                kind[k] = "review_rule"
+                s = samples.setdefault(k, [])
+                if len(s) < 3 and l["line"] not in s:
+                    s.append(l["line"])
+                if is_hidden:
+                    hidden_support[k] += 1
+                    instead.setdefault(k, Counter())
+                else:
+                    instead.setdefault(k, Counter()).update(json.loads(db_only_json or "[]"))
+                    have = {n.lower() for n in json.loads(db_json or "[]")}
+                    agrees[k]["visible"] += 1
+                    agrees[k].update(n for n in matcher.saved[k].get("items", []) if n.lower() in have)
     candidates = []
     for n, (k, cnt) in enumerate(support.most_common(), 1):
         names, source = matcher.line(samples[k][0], []) or ([], "none")
-        candidates.append({
+        cand = {
             "n": n, "group": (n - 1) // RULE_GROUP_SIZE + 1, "key": k, "problem": kind[k], "recipes": cnt,
             "hidden_recipes": hidden_support[k],
             "sample_lines": samples[k], "now": {"ingredients": names, "source": source},
             "my_data_has_instead": [[name, c, round(c / cnt, 2)] for name, c in instead[k].most_common(5)],
-        })
+        }
+        if k in review:
+            vis = agrees[k]["visible"]
+            cand["my_data_has_rule_ingredients"] = [[nm, agrees[k][nm], round(agrees[k][nm] / vis, 2) if vis else None]
+                                                 for nm in matcher.saved[k].get("items", [])]
+        candidates.append(cand)
     for old in list(SNAP_DIR.glob("rules_input-*.json")) + list(SNAP_DIR.glob("rules_proposed-*.json")) + \
             [RULES_FINAL_FILE, SNAP_DIR / "rules_preview.json", SNAP_DIR / "rules_proposed.json"]:
         old.unlink(missing_ok=True)
@@ -1288,6 +1330,7 @@ def cmd_rules_input(a, explicit, loaded):
     print(json.dumps({"candidates": len(candidates), "groups": groups, "per_group": RULE_GROUP_SIZE,
                       "in_one_recipe_only": sum(c["recipes"] == 1 for c in candidates),
                       "from_hidden_recipes": sum(1 for c in candidates if c["hidden_recipes"]),
+                      "rules_to_review": len(review),
                       "top": [[c["key"], c["recipes"]] for c in candidates[:10]],
                       "files": f"{rel(SNAP_DIR)}/rules_input-1..{groups}.json" if groups else None},
                      ensure_ascii=False))
@@ -1352,9 +1395,45 @@ def rule_entry(r, today):
             "updated": today}
 
 
+def stale_rules(con, matcher, keep=()):
+    """Saved rules (source "rule" only) that steps 1 and 2 no longer support: the page line isn't on any page
+    of a recipe still in the snapshot (visible or hidden), or a mapped ingredient is no longer in my table.
+    Lines of every page of a current recipe count, whatever its status, so an unread page never removes a rule."""
+    rules = {k: e for k, e in matcher.saved.items() if e.get("source") == "rule" and k not in keep}
+    if not rules:
+        return []
+    pages = con.execute(
+        """SELECT COUNT(*) FROM pages p WHERE p.status='ok' AND (
+             p.recipe_id IN (SELECT recipe_id FROM recipes) OR p.recipe_id IN (SELECT recipe_id FROM hidden))""").fetchone()[0]
+    live, key_of = set(), {}
+    if pages:   # an empty snapshot says nothing about which lines exist
+        for (lines_json,) in con.execute(
+                """SELECT p.lines_json FROM pages p WHERE p.recipe_id IN (SELECT recipe_id FROM recipes)
+                   OR p.recipe_id IN (SELECT recipe_id FROM hidden)"""):
+            for l in json.loads(lines_json or "[]"):
+                k = key_of.get(l["line"])
+                if k is None:
+                    k = key_of[l["line"]] = mp.line_key(l["line"])
+                if k in rules:
+                    live.add(k)
+    out = []
+    for k, e in sorted(rules.items()):
+        gone_ids = [i for i in e.get("ids", []) if i not in matcher.ids_to_name]
+        why = []
+        if pages and k not in live:
+            why.append("the line is no longer on any recipe page in the snapshot")
+        if gone_ids:
+            why.append(f"{len(gone_ids)} of its ingredient(s) no longer in my table")
+        if why:
+            out.append({"key": k, "line": e["line"], "ingredients": e.get("items", []), "ids": e.get("ids", []),
+                        "updated": e.get("updated"), "why": "; ".join(why)})
+    return out
+
+
 def cmd_rules_check(a, explicit, loaded):
     """Merge every rule maker's proposals into the final rules: validated, one per key, numbered, with each
-    rule's effect on the snapshot. Writes only rules_final.json; nothing is saved to the mapper."""
+    rule's effect on the snapshot, plus the saved rules to remove (see stale_rules), numbered after them.
+    Writes only rules_final.json; nothing is saved to the mapper."""
     con = open_db()
     matcher = base_matcher(con)
     try:
@@ -1427,6 +1506,8 @@ def cmd_rules_check(a, explicit, loaded):
                                     "differences_added": eff["added"], "lines_now_mapped": eff["lines_mapped"],
                                     "recipes_now_match": eff["now_match"], "recipes_no_longer_match": eff["no_longer_match"]},
                          "warning": warning(eff), "status": "already applied" if same else "proposed"})
+    removals = [{"n": len(numbered) + i, "action": "remove", **s, "status": "proposed"}
+                for i, s in enumerate(stale_rules(con, matcher, keep=by_key), 1)]
     preview = {
         "created_at": now().isoformat(timespec="seconds"),
         "applied_at": None,
@@ -1434,8 +1515,9 @@ def cmd_rules_check(a, explicit, loaded):
         "proposed_hash": phash,
         "failed_groups": failed,
         "rules": numbered,
+        "remove": removals,
         "rejected": rejected,
-        "totals": {"candidates": len(candidates), "rules": len(numbered),
+        "totals": {"candidates": len(candidates), "rules": len(numbered), "to_remove": len(removals),
                    "high": sum(r["confidence"] == "high" for r in numbered),
                    "medium": sum(r["confidence"] == "medium" for r in numbered),
                    "no_ingredient": sum(not r["ingredients"] for r in numbered),
@@ -1447,12 +1529,14 @@ def cmd_rules_check(a, explicit, loaded):
     }
     write_json(RULES_FINAL_FILE, preview)
     print(json.dumps({**preview["totals"], "with_warning": sum(bool(r["warning"]) for r in numbered),
+                      "remove_first_20": [[r["n"], r["key"], r["why"]] for r in removals[:20]],
                       "rejected_first_20": rejected[:20], "failed_groups_list": failed,
                       "final_file": rel(RULES_FINAL_FILE)}, ensure_ascii=False))
 
 
 def cmd_rules_apply(a, explicit, loaded):
-    """Save the final rules (minus --skip N …) into ingredient_mapper.json, after a backup, and record in
+    """Save the final rules and remove the listed stale rules (minus --skip N …) in ingredient_mapper.json,
+    after a backup, and record in
     rules_final.json what happened to each rule."""
     try:
         preview = json.loads(RULES_FINAL_FILE.read_text())
@@ -1463,7 +1547,8 @@ def cmd_rules_apply(a, explicit, loaded):
                    "run `snapshot.py rules-input` to start a new set")
     if proposals_hash(preview.get("groups", 0)) != preview.get("proposed_hash"):
         mp.fail(1, "the proposals changed since the final rules were made: run `snapshot.py rules-check` again")
-    numbers = {r["n"] for r in preview["rules"]}
+    removals = preview.get("remove", [])
+    numbers = {r["n"] for r in preview["rules"] + removals}
     bad = [n for n in a.skip if n not in numbers]
     if bad:
         mp.fail(1, f"no rule numbered {', '.join(map(str, bad))} in the final rules")
@@ -1494,7 +1579,21 @@ def cmd_rules_apply(a, explicit, loaded):
         entries[r["key"]] = rule_entry(r, today)
         applied.append(r["n"])
         r["status"] = "applied"
-    if applied:
+    removed = []
+    for r in removals:
+        if r["n"] in a.skip:
+            skipped.append(r["n"])
+            r["status"] = "skipped"
+            continue
+        e = entries.get(r["key"])
+        if not e or e.get("source") != "rule" or sorted(e.get("ids", [])) != sorted(r["ids"]):
+            refused.append({"n": r["n"], "why": "that mapper entry changed since the final rules were made"})
+            r["status"] = "refused: changed since the final rules were made"
+            continue
+        del entries[r["key"]]
+        removed.append(r["n"])
+        r["status"] = "removed"
+    if applied or removed:
         mp.save_mapper(entries)
     elif backup:
         backup.unlink()   # nothing changed, so no backup needed
@@ -1502,7 +1601,7 @@ def cmd_rules_apply(a, explicit, loaded):
     preview["applied_at"] = now().isoformat(timespec="seconds")
     preview["mapper_backup"] = rel(backup) if backup else None
     write_json(RULES_FINAL_FILE, preview)
-    print(json.dumps({"applied": len(applied), "skipped": skipped, "refused": refused,
+    print(json.dumps({"applied": len(applied), "removed": len(removed), "skipped": skipped, "refused": refused,
                       "mapper_file": rel(mp.MAPPER_FILE), "backup": rel(backup) if backup else None,
                       "next": "run `snapshot.py build --groups 0` to compare again with the new rules"}))
 

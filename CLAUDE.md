@@ -15,10 +15,12 @@ fills in their ingredients. The workflows are Markdown skills and subagents; the
   data. `ingredient-reader`s (mode `snapshot`) read only the pages the script couldn't, and
   `scripts/snapshot.py build` compares only what changed. Output: `data/ingredients/snapshot/this_run.json`,
   and `report.md`, as {recipe, author_ingredients, food_recipe_finder_ingredients}.
-  Step 3: `snapshot.py rules-input` collects every line in the snapshot that doesn't map, in groups of 150;
+  Step 3: `snapshot.py rules-input` collects every line in the snapshot that doesn't map, plus the saved rules
+  whose line was on a page read in this run (to keep or update), in groups of 150;
   one `ingredient-rule-maker` per group (in parallel) proposes mapping
-  rules, `rules-check` merges them into the final rules (`rules_final.json`, with each rule's effect), and
-  only after I approve does `rules-apply` save them to
+  rules, `rules-check` merges them into the final rules (`rules_final.json`, with each rule's effect,
+  plus saved rules to remove whose page line or ingredient no longer exists after steps 1–2), and
+  only after I approve does `rules-apply` save them to (and remove the stale ones from)
   `ingredient_mapper.json` (source `rule`, backup first; never replaces my own fixes).
   Step 4: `fill-sync` (run by the syncer in step 1) lists hidden recipes with no ingredients, their pages
   are read with the others, and the `ingredient-filler` agent runs `snapshot.py fill-plan` (maps their
