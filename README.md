@@ -9,21 +9,24 @@ No Anthropic API key.
 1. Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash` (macOS/Linux/WSL) or
    `irm https://claude.ai/install.ps1 | iex` (Windows). Run `claude` once and sign in.
 2. `pip install -r requirements.txt` (boto3 and python-dotenv).
-3. Copy `.env.example` to `.env` and set `RECIPE_TABLE` and `DB_REGION_NAME`.
+3. Copy `.env.example` to `.env` and set `RECIPE_TABLE` and `DB_REGION_NAME` (and `BRAND_TABLE`, your
+   brands table, for `/brand-workflow`).
 4. Edit **`criteria.md`**: cuisines, excluded ingredients, blocked sites.
 5. Make sure your AWS credentials work (`aws sts get-caller-identity`) and can scan, put items into,
    and describe the table (`dynamodb:Scan`, `PutItem`, `DescribeTable`; `UpdateItem` for
-   `/ingredient-workflow` steps 1 and 4).
+   `/ingredient-workflow` steps 1 and 4; `/brand-workflow` scans the brands table and, after your yes, puts and updates items in it: `PutItem`, `UpdateItem`).
 6. Make sure `ANTHROPIC_API_KEY` is **not** set, or Claude Code bills that key instead of your plan.
 
 ## Project layout
 ```
-.claude/skills/<name>/SKILL.md   the slash commands: /recipe-workflow, /ingredient-workflow
+.claude/skills/<name>/SKILL.md   the slash commands: /recipe-workflow, /ingredient-workflow, /brand-workflow [count=N]
 .claude/agents/recipes/          the subagents /recipe-workflow calls
 .claude/agents/ingredients/      the subagents /ingredient-workflow calls
+.claude/agents/brands/           the subagents /brand-workflow calls
 docs/recipe-research-rules.md    how to find and judge recipes (shared by the research subagents)
-criteria.md                      your taste and blocked sites: edit this
-scripts/                         refresh_urls.py, insert_recipes.py, mapper.py, filler.py, snapshot.py
+docs/brand-research-rules.md     how to find and judge independent brands (shared by the brand scouts)
+criteria.md                      your taste, blocked sites, and blocked brand owners: edit this
+scripts/                         refresh_urls.py, insert_recipes.py, mapper.py, filler.py, snapshot.py, brands.py
 data/                            everything generated (gitignored)
 ```
 
@@ -116,6 +119,64 @@ it in your database, built to keep up with hundreds of thousands of recipes:
   removing saved rules whose line is no longer on any recipe page in the snapshot, or that map to an
   ingredient no longer in your table (removed with the new rules, after your yes). To undo, copy the
   `ingredient_mapper.backup-*.json` file back over `ingredient_mapper.json`.
+
+## Independent ingredient brands: `/brand-workflow`
+Finds independent brands (craft, small, or mid-size; never owned by a conglomerate, never a store brand)
+for every ingredient in your ingredient table, buyable online in the US, that aren't already in your
+brands table (`BRAND_TABLE`), and saves them there **only after you approve** a preview. `[count=N]`: without it, a run
+searches only ingredients with no brands yet and updates saved brands; `count=N` finds N new brands,
+matched to your current ingredients.
+
+| Step | Agent | Can use | Writes |
+|---|---|---|---|
+| 1. Your ingredients (name and `ingredient_id`, read-only scan); the ones with no brands yet (plus `count` to look for more), similar ones grouped, 20 per group | `brand-syncer` | `brands.py plan` | `data/brands/ingredient_ids.json`, `data/brands/groups/group-K.json` |
+| 1. Then: the brands already saved in your brands table (read-only scan), with what each sells | `saved-brands-syncer` | `brands.py sync` | `data/brands/existing_brands.json`, `existing_brands.txt` |
+| 2. Search each group's ingredients for new brands (skipping saved ones), one scout per group, all in parallel (waves of 20) | `brand-scout` | web, read, grep, write | `data/brands/research/scout-K.json` |
+| 3. Validate every brand, open every website, About page and product page, compare with the last run | orchestrator | `brands.py check --groups R` | `data/brands/new_brands.json`, `brands.json`, `report.md`, `brand_sites.txt` (last run: `brands.previous.json`) |
+| 4. Preview new brands and updates to saved brands' `selling_ingredients`, then save them after you say yes | `brand-inserter` | `brands.py insert --dry-run`, then `insert --yes` | `insert_plan.json`; your brands table: `{brand_id, name, selling_ingredients, url, image}` |
+
+- **Commodity basics are skipped** (water, plain salt, eggs, fresh produce, meat, seafood, herbs); pantry
+  goods where small brands differ (flaky salt, oils, spices, sauces…) are searched.
+- **Up to 5 brands per ingredient**, verified ones first. A brand whose page doesn't exist is rejected; a
+  site that blocks scripts is kept, marked `unverified`.
+- **Matched to your ingredients:** `data/brands/new_brands.json` has one entry per new brand:
+  `{"name": "brand name", "url": "https://www.blah.com", "selling_ingredients": ["ingredient_id", ...]}`,
+  where `url` is the brand's main URL and `selling_ingredients` are the ids of every one of your
+  ingredients it was found for.
+- **Saving:** step 4 previews, then (after your yes, minus any numbers you leave out) puts each brand as
+  `{"brand_id": "<new uuid4>", "name": "...", "selling_ingredients": ["ingredient_id", ...], "url": "https://...", "image": "https://.../logo.png"}`.
+  The brands table must be keyed on `brand_id` (string), with no sort key. Conditional put: it never overwrites
+  an item. It re-reads the table first and skips anything saved meanwhile.
+- **Logos (`image`):** the script finds each brand's logo on its home page (schema.org logo, `og:logo`,
+  an image named logo, then the site icon) and keeps only a URL **on the brand's own website** (its
+  domain or a subdomain; WordPress `i0.wp.com/<site>/…` links are turned back into the site's own URL;
+  other CDNs and site builders are skipped), checked to really be an image. New brands are saved with
+  `image`; saved brands without one, or with one from another host, get the site's logo in step 4 (up to
+  300 per run; a logo already on the brand's site is never replaced; sites with no logo found are retried
+  after 30 days).
+- **Keeping saved brands current:** when an ingredient is removed from your ingredient table, step 4
+  proposes removing its `ingredient_id` from every saved brand's `selling_ingredients` (refused for the
+  run if the ids are over a day old or over half look gone). New ingredients are searched first; when a
+  scout finds an already-saved brand selling one, step 4 proposes adding it to that brand
+  (`saved_brand_matches.json`). Both are numbered with the new brands, after your yes, and each update
+  only goes through if that brand's list is unchanged since the preview.
+- **No duplicates:** a brand already in your brands table (same name, or same website) is skipped by
+  the scouts and rejected by the script. The sync reads the name from `name`, `brand`, `brand_name`, or
+  `title`, and every URL saved on the item (as its main URL).
+- **Main URLs:** the script saves the main URL (home page) of every URL found: each brand's `main_url`
+  and `product_main_url` in `brands.json`, every one of them in its `main_urls`, and the brands' own home
+  pages, one per line, in `data/brands/brand_sites.txt`.
+- **Blocked owners and store brands** are in `criteria.md` under `## Brands`; edit them there. The
+  script checks every brand name and owner against them.
+- **Built for 1000+ ingredients:** without `count`, a run searches only ingredients with no brands yet
+  (never searched, i.e. new or their scout failed; none found 60+ days ago); `count=N` (max 1000) finds
+  N new brands instead: about N/2 ingredients are searched (no brands yet first, then ones that have
+  some), and at most N new brands are kept, a brand for several ingredients counting once. Commodity basics are never searched
+  again. The first run searches everything (1000 ingredients ≈ 50 scouts in 3 waves); later runs only
+  what's new, unless you pass `count`. Similar ingredients
+  share a scout (one brand site serves several), each scout gets the brands already found for its
+  ingredients so it only looks for others, and only the pages of brands found this run are opened.
+  `brands.json` keeps every brand found and not saved yet, across runs.
 
 ## How it's built
 - **Web research and the database are separate.** The scouts and reviewer can only search the web and

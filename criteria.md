@@ -32,3 +32,18 @@ or similar) with a named author or blog name and an "About" page.
 This list is a starting point, not complete. Apply the same test to any other site:
 if it's owned by a corporation, run as a large editorial operation, or you can't tell
 who actually writes it, skip it. Add sites you find slipping through to the list above.
+
+## Brands
+Used by `/brand-workflow` (with `docs/brand-research-rules.md`). Independent brands of any size count;
+these are never listed. Comma-separated names; the script checks every brand and owner against them.
+
+### Never use: parent companies
+- Nestlé, Kraft Heinz, Mondelez, PepsiCo, Unilever, General Mills, Kellanova, Kellogg, Conagra, Campbell
+- McCormick, Hormel, J.M. Smucker, Hershey, Mars, Danone, Lactalis, Tyson Foods, Hain Celestial, B&G Foods
+- Post Holdings, TreeHouse Foods, Del Monte, Dole, Ferrero, Barilla, Ajinomoto, Associated British Foods
+- Mizkan, Kikkoman, Nissin, Lee Kum Kee, Coca-Cola, Keurig Dr Pepper, Cargill, ADM, Bunge, Olam
+
+### Never use: store brands
+- Kirkland, Great Value, 365, Whole Foods Market, Trader Joe's, Good & Gather, Market Pantry, Simple Truth
+- Kroger, Private Selection, O Organics, Signature Select, Member's Mark, Happy Belly, Amazon Fresh
+- Wegmans, Publix, H-E-B, Aldi, Simply Nature, Clancy's, Sprouts, Thrive Market
