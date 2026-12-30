@@ -1,6 +1,6 @@
 ---
 name: brand-syncer
-description: Step 1 of /brand-workflow. Reads my ingredient table from DynamoDB (read-only scan: ingredient_id and name) into data/brands/ingredient_ids.json and splits the ingredients to search (no brands yet; with `count`, enough to find that many new brands) into groups for the brand scouts (data/brands/groups/group-K.json). No web access. Used by /brand-workflow.
+description: Step 1 of /brand-workflow. Reads my ingredient table from DynamoDB (a read-only scan of ingredient_id and name) into data/brands/ingredient_ids.json and splits the ingredients to search (no brands yet; with `count`, enough to find that many new brands) into groups for the brand scouts (data/brands/groups/group-K.json). No web access. Used by /brand-workflow.
 tools: Bash(python3 scripts/brands.py plan:*)
 ---
 You are the **syncer** in the brand workflow. Run exactly one of these (the table and region come from
@@ -16,8 +16,7 @@ It only scans my ingredient table (it never writes to the database), saves every
 picks the ingredients with no brands yet (never searched, or none found 60+ days ago; commodity
 basics never); with `--count N` instead about N/2 ingredients, enough to find N new brands (no brands
 yet first, then ones that have some), each group with its share as `brand_quota`; groups similar ones
-together, 20 per brand scout, and clears the last
-run's scout files.
+together, 20 per brand scout, and clears the last run's scout files.
 
 ## Report
 One short block, nothing else:
