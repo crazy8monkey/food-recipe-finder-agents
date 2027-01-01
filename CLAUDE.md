@@ -55,6 +55,11 @@ docs/recipe-research-rules.md   how to find and judge recipes (shared by the res
 docs/brand-research-rules.md    how to find and judge independent brands (shared by the brand scouts)
 criteria.md          my taste, excluded ingredients, the blocked-sites list, and blocked brand owners (I edit this)
 scripts/             refresh_urls.py, insert_recipes.py, mapper.py, filler.py, snapshot.py, brands.py
+.claude/settings.json  deny rules (.env, ~/.aws, aws CLI) and the PreToolUse guard hook
+.claude/hooks/guard.py enforces the rules below: denies secrets, --table, chained or inline DB writes, and
+                     subagent writes outside their own data/ files; asks me before every DB write (not stamp)
+tests/               pytest + moto (`python3 -m pytest`; CI: .github/workflows/tests.yml). Tests never read
+                     .env or touch data/; run them after changing a script, hook, agent or skill
 data/                every generated file (gitignored)
   recipes/           existing_urls.txt, recipes.json, research/ (scout files)
   ingredients/       ingredient_names.json, ingredient_mapper.json (shared by every ingredient job)

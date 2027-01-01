@@ -27,6 +27,9 @@ docs/recipe-research-rules.md    how to find and judge recipes (shared by the re
 docs/brand-research-rules.md     how to find and judge independent brands (shared by the brand scouts)
 criteria.md                      your taste, blocked sites, and blocked brand owners: edit this
 scripts/                         refresh_urls.py, insert_recipes.py, mapper.py, filler.py, snapshot.py, brands.py
+.claude/settings.json            permission rules and the guard hook (see "How it's built")
+.claude/hooks/guard.py           the guard: enforces the safety rules on every tool call
+tests/                           pytest + moto tests (python3 -m pytest); CI runs them on every push
 data/                            everything generated (gitignored)
 ```
 
@@ -186,6 +189,21 @@ matched to your current ingredients.
 - **The script is the safety net.** It re-validates every item, checks the table is keyed on
   `recipe_id`, scans the table for existing URLs (ignoring `www.`, `http`/`https`, trailing slashes and
   tracking parameters), never overwrites an item, and prints a JSON summary.
+- **The rules are enforced, not only written down.** `.claude/settings.json` denies reading `.env` and
+  `~/.aws` and the `aws` CLI, and runs `.claude/hooks/guard.py` before every shell command and file
+  read or write. The guard refuses `.env`, `~/.aws` and AWS keys in any command, `insert_recipes.py --table`,
+  inline boto3 writes, and database-write commands chained with other commands. It **always asks you**
+  before a database write (`insert_recipes.py` without `--dry-run`, `snapshot.py fill-apply --yes`,
+  `brands.py insert --yes`, `filler.py match --apply`), even when an agent's tools allow it, so each save
+  needs your yes in chat *and* at the prompt; `snapshot.py stamp --yes` is left alone (it's automatic).
+  Subagents may write only under `data/`, and the web-reading ones only their own files (`brand-scout`:
+  `data/brands/research/scout-K.json`; `recipe-scout`: `data/recipes/research/scout-N.json`;
+  `recipe-reviewer`: `data/recipes/recipes.json`; `ingredient-reader`: its reader and batch files;
+  `ingredient-rule-maker`: `rules_proposed-K.json`). Review or turn it off with `/hooks`.
+- **Tests.** `pip install -r requirements-dev.txt`, then `python3 -m pytest`. They use moto (a fake
+  DynamoDB), never read `.env`, and never touch `data/`. They cover the guard's decisions, every agent and
+  skill frontmatter, `brands.py` validation, duplicates and its preview/approve/save rules, and the
+  conditional writes of `snapshot.py fill-apply` and `stamp`. `.github/workflows/tests.yml` runs them on each push.
 - **Item shape** is `build_item()` in `scripts/insert_recipes.py`, matching your `upload_new_recipe`.
 
 ## Limits
