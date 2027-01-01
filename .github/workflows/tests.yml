@@ -18,4 +18,5 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
+      - run: python -m pyflakes scripts tests .claude/hooks
       - run: python -m pytest -q

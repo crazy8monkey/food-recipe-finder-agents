@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RecipeTable",
+      "Effect": "Allow",
+      "Action": ["dynamodb:DescribeTable", "dynamodb:Scan", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/RECIPE_TABLE"
+    },
+    {
+      "Sid": "IngredientTableReadOnly",
+      "Effect": "Allow",
+      "Action": ["dynamodb:DescribeTable", "dynamodb:Scan"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/INGREDIENT_TABLE"
+    },
+    {
+      "Sid": "BrandTable",
+      "Effect": "Allow",
+      "Action": ["dynamodb:DescribeTable", "dynamodb:Scan", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/BRAND_TABLE"
+    },
+    {
+      "Sid": "BrandUndoOnly",
+      "Effect": "Allow",
+      "Action": ["dynamodb:DeleteItem"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT_ID:table/BRAND_TABLE"
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 name: brand-scout
 description: Step 2 of /brand-workflow. One of several scouts that run in parallel; scout K reads its group of my ingredients (data/brands/groups/group-K.json), searches the web for new independent brands of each (not already in my brands table, data/brands/existing_brands.txt) that are buyable online in the US, and writes data/brands/research/scout-K.json. No shell or database access. Used by /brand-workflow.
 tools: WebSearch, WebFetch, Read, Grep, Write
+model: sonnet
+maxTurns: 120
 ---
 You are one **brand scout** in the brand workflow. Many scouts run at the same time; each has its own
 group of ingredients from my ingredient table. You are told your group number K; work only on that group.

@@ -39,6 +39,10 @@ def test_bash_denied(cmd):
     "python3 scripts/brands.py insert --yes",
     "python3 scripts/brands.py insert --yes --skip 2",
     "python3 scripts/filler.py match --apply",
+    "python3 scripts/brands.py undo --yes",
+    "python3 scripts/snapshot.py fill-undo --yes",
+    "scripts/brands.py insert --yes",
+    "python3 -u scripts/brands.py insert --yes",
 ])
 def test_database_writes_ask(cmd):
     assert run("Bash", command=cmd) == "ask"
@@ -50,6 +54,8 @@ def test_database_writes_ask(cmd):
     "python3 scripts/insert_recipes.py --file data/recipes/recipes.json --dry-run",
     "python3 scripts/snapshot.py fill-plan", "python3 scripts/brands.py check --groups 3",
     "cat .env.example", "python3 -m pytest -q",
+    "sed -n 40,95p scripts/insert_recipes.py", "grep -n yes scripts/brands.py | head",
+    "git diff scripts/snapshot.py > /tmp/d", "python3 scripts/brands.py undo --dry-run",
 ])
 def test_bash_passes(cmd):
     assert run("Bash", command=cmd) is None

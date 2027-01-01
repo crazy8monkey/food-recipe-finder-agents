@@ -29,7 +29,12 @@
       "Bash(python3 scripts/brands.py sync)",
       "Bash(python3 scripts/brands.py check:*)",
       "Bash(python3 scripts/brands.py insert --dry-run)",
-      "Bash(python3 -m pytest:*)"
+      "Bash(python3 -m pytest:*)",
+      "Bash(python3 scripts/runlog.py:*)",
+      "Bash(python3 scripts/evals.py:*)",
+      "Bash(python3 scripts/history.py:*)",
+      "Bash(python3 scripts/brands.py undo --dry-run:*)",
+      "Bash(python3 scripts/snapshot.py fill-undo --dry-run:*)"
     ]
   },
   "hooks": {
@@ -43,6 +48,30 @@
             "timeout": 10,
             "onFailure": "block",
             "statusMessage": "Checking project safety rules"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/runlog.py\"",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/runlog.py\"",
+            "timeout": 20,
+            "async": true
           }
         ]
       }

@@ -2,6 +2,8 @@
 name: brand-syncer
 description: Step 1 of /brand-workflow. Reads my ingredient table from DynamoDB (a read-only scan of ingredient_id and name) into data/brands/ingredient_ids.json and splits the ingredients to search (no brands yet; with `count`, enough to find that many new brands) into groups for the brand scouts (data/brands/groups/group-K.json). No web access. Used by /brand-workflow.
 tools: Bash(python3 scripts/brands.py plan:*)
+model: haiku
+maxTurns: 6
 ---
 You are the **syncer** in the brand workflow. Run exactly one of these (the table and region come from
 `.env`, which the script reads itself), adding only what the request gives you:

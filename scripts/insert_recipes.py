@@ -36,55 +36,12 @@ from pathlib import Path
 import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse
 
-try:
-    from dotenv import load_dotenv
-except ImportError:
-    sys.exit("error: python-dotenv is not installed. Run: pip install -r requirements.txt")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from envfile import env_region, load_env, missing, require_region  # noqa: E402
 
-ENV_PATH = Path(__file__).resolve().parent.parent / ".env"  # repo root
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # generated files (gitignored)
 RECIPES_DIR = DATA_DIR / "recipes"
 URLS_PATH = RECIPES_DIR / "existing_urls.txt"
-REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
-
-
-def env_candidates(explicit=None):
-    """Where to look for .env, in order: --env-file, repo root, current folder."""
-    paths = [Path(explicit).expanduser()] if explicit else []
-    paths += [ENV_PATH, Path.cwd() / ".env"]
-    seen, out = set(), []
-    for p in paths:
-        if p not in seen:
-            seen.add(p)
-            out.append(p)
-    return out
-
-
-def load_env(explicit=None):
-    """Load every .env found (first one wins per variable; real env vars win over all)."""
-    loaded = []
-    for p in env_candidates(explicit):
-        if p.is_file():
-            load_dotenv(p, override=False)
-            loaded.append(p)
-    return loaded
-
-
-def env_region():
-    return next((os.environ[k] for k in REGION_VARS if os.environ.get(k)), None)
-
-
-def missing(what, var, explicit, loaded):
-    looked = ", ".join(str(p) for p in env_candidates(explicit))
-    found = ", ".join(str(p) for p in loaded) or "none found"
-    raise SystemExit(
-        f"error: {what} is not set. Add {var}=... to your .env, or pass the flag.\n"
-        f"  looked for .env in: {looked}\n  loaded: {found}"
-    )
-
-
-def require_region(region, explicit=None, loaded=()):
-    return region or missing("region", "DB_REGION_NAME", explicit, loaded)
 
 
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
@@ -286,10 +243,18 @@ def main(argv=None):
         fail(3, f"{type(e).__name__}: {e}")
 
     urls_added = append_urls(a.urls_file, saved_urls)
+    kept = None
+    if saved:   # a dated record of what was approved and saved (data/history/, see scripts/history.py)
+        import history
+        record = Path(a.file).with_name("saved_recipes.json")
+        record.write_text(json.dumps({"table": a.table, "saved": saved, "urls": saved_urls}, indent=1) + "\n")
+        kept = str(history.archive("recipes", "insert", files=[str(Path(a.file).resolve()), str(record.resolve())],
+                                   data_dir=DATA_DIR))
     print(json.dumps({
         "table": a.table,
         "dry_run": a.dry_run,
         "saved": len(saved),
+        "history": kept,
         "urls_file_added": urls_added,
         "new_names": [i["name"] for i in to_save],
         "duplicate_names": dupes,

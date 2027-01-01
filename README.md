@@ -8,13 +8,16 @@ No Anthropic API key.
 ## One-time setup
 1. Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash` (macOS/Linux/WSL) or
    `irm https://claude.ai/install.ps1 | iex` (Windows). Run `claude` once and sign in.
-2. `pip install -r requirements.txt` (boto3 and python-dotenv).
-3. Copy `.env.example` to `.env` and set `RECIPE_TABLE` and `DB_REGION_NAME` (and `BRAND_TABLE`, your
-   brands table, for `/brand-workflow`).
+2. `pip install -r requirements.txt` (boto3 and python-dotenv, pinned to tested major versions).
+   For the tests: `pip install -r requirements-dev.txt`.
+3. Copy `.env.example` to `.env` and set `DB_REGION_NAME`, `RECIPE_TABLE`, `INGREDIENT_TABLE` and
+   `BRAND_TABLE` (your brands table, for `/brand-workflow`).
 4. Edit **`criteria.md`**: cuisines, excluded ingredients, blocked sites.
-5. Make sure your AWS credentials work (`aws sts get-caller-identity`) and can scan, put items into,
-   and describe the table (`dynamodb:Scan`, `PutItem`, `DescribeTable`; `UpdateItem` for
-   `/ingredient-workflow` steps 1 and 4; `/brand-workflow` scans the brands table and, after your yes, puts and updates items in it: `PutItem`, `UpdateItem`).
+5. Make sure your AWS credentials work (`aws sts get-caller-identity`) and give them only what the
+   workflows need: `docs/aws-iam-policy.json` is a least-privilege policy for the three tables (replace
+   `REGION`, `ACCOUNT_ID` and the table names; drop the `BrandUndoOnly` statement if you never want
+   `brands.py undo` to delete). Also turn on **point-in-time recovery** for the three tables (DynamoDB
+   console → table → Backups), so any write can be rolled back to a moment up to 35 days ago.
 6. Make sure `ANTHROPIC_API_KEY` is **not** set, or Claude Code bills that key instead of your plan.
 
 ## Project layout
@@ -29,6 +32,10 @@ criteria.md                      your taste, blocked sites, and blocked brand ow
 scripts/                         refresh_urls.py, insert_recipes.py, mapper.py, filler.py, snapshot.py, brands.py
 .claude/settings.json            permission rules and the guard hook (see "How it's built")
 .claude/hooks/guard.py           the guard: enforces the safety rules on every tool call
+.claude/hooks/runlog.py          logs every subagent run (time, model, tokens) to data/runs/agents.jsonl
+scripts/envfile.py               .env loading, shared by every script
+scripts/history.py, evals.py, runlog.py   run history, quality checks, and cost per run (below)
+docs/aws-iam-policy.json         least-privilege AWS policy for the three tables
 tests/                           pytest + moto tests (python3 -m pytest); CI runs them on every push
 data/                            everything generated (gitignored)
 ```
@@ -205,6 +212,29 @@ matched to your current ingredients.
   skill frontmatter, `brands.py` validation, duplicates and its preview/approve/save rules, and the
   conditional writes of `snapshot.py fill-apply` and `stamp`. `.github/workflows/tests.yml` runs them on each push.
 - **Item shape** is `build_item()` in `scripts/insert_recipes.py`, matching your `upload_new_recipe`.
+
+## Records, undo, quality, and cost
+- **History.** Every database write keeps a dated copy of what you approved and what was written in
+  `data/history/<time>-<workflow>-<what>/` (with a manifest of sha1s): `insert_recipes.py`,
+  `brands.py insert --yes` / `undo --yes`, `snapshot.py fill-apply --yes` / `fill-undo --yes`, and
+  `rules-apply`. `python3 scripts/history.py list` shows them; `history.py save brands|ingredients|recipes`
+  copies a workflow's current files by hand. The newest 500 are kept.
+- **Undo.** `python3 scripts/brands.py undo --dry-run` shows how the last brand save would be reversed
+  (new brands deleted, saved brands' `selling_ingredients` and `image` put back); `--yes` does it after
+  you approve. `python3 scripts/snapshot.py fill-undo --dry-run` / `--yes` removes the ingredients the
+  last `fill-apply` set. Pass `--plan data/history/.../insert_plan.json` (or `fill_plan.json`) for an
+  older save. Both change only items still exactly as that save left them, so anything you edited
+  since is left alone and reported. Recipe inserts have no undo script (they're saved hidden; delete
+  them in your table, or use point-in-time recovery).
+- **Quality (evals).** `python3 scripts/evals.py` measures the agents against your own later decisions,
+  not made-up answers: mapping rules you later corrected (and how often the rule makers agreed with your
+  own fixes), filled recipes you edited before publishing, saved brands you deleted or renamed, and saved
+  recipes you removed. It reads local files only (run the syncs first) and writes `data/evals/report.md`.
+  If `kept_share` drops after you change a prompt or an agent's model, look closer.
+- **Models and limits.** Every agent sets `model:` and `maxTurns:` in its file: haiku for the agents
+  that only run a script, sonnet for the web scouts, reader, reviewer and rule maker. Change them there.
+- **Cost per run.** `python3 scripts/runlog.py` shows, per session, how many of each agent ran, their
+  time, API calls, tool calls, and tokens by model (from the hook's log in `data/runs/agents.jsonl`).
 
 ## Limits
 - **"Independent blogger" is a judgment call.** Spot-check `data/recipes/recipes.json` and add sites that slip

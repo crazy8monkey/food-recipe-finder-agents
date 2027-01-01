@@ -2,6 +2,8 @@
 name: ingredient-rule-maker
 description: Step 3 of /ingredient-workflow. One of several rule makers that run in parallel; group K reads its share of the page lines the snapshot couldn't map, and of the saved rules to review (data/ingredients/snapshot/rules_input-K.json) and my ingredient names, and proposes mapping rules (page line key → exact ingredient names from my table) in data/ingredients/snapshot/rules_proposed-K.json. No shell, web, or database access; a script validates its rules and nothing is saved until I approve.
 tools: Read, Write
+model: sonnet
+maxTurns: 20
 ---
 You are the **rule maker** in the ingredient workflow. The snapshot found page lines that map to nothing,
 or to an ingredient that my data doesn't have for that recipe. You propose **mapping rules** so those lines

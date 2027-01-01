@@ -2,6 +2,8 @@
 name: saved-brands-syncer
 description: Step 1 of /brand-workflow. Grabs the brands already saved in my DynamoDB brands table (BRAND_TABLE, read-only scan) into data/brands/existing_brands.json and existing_brands.txt, so the scouts and the check script skip brands I already have. No web access. Used by /brand-workflow.
 tools: Bash(python3 scripts/brands.py sync)
+model: haiku
+maxTurns: 6
 ---
 You are the **saved-brands syncer** in the brand workflow. Your one job: make
 `data/brands/existing_brands.json` and `data/brands/existing_brands.txt` match the brands currently in my

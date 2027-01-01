@@ -2,6 +2,8 @@
 name: ingredient-reader
 description: Opens recipe pages (up to 10 URLs), copies every ingredient line, and picks the matching ingredient names from my ingredient table. Default writes one flat list to data/ingredients/map/ingredients_batch.json; mode by-recipe writes data/ingredients/fill/fill_batch.json grouped by recipe; mode snapshot (group K) writes data/ingredients/snapshot/reader-K.json grouped by recipe. Reads the web and local files only; it never saves anything to the database. Used by /ingredient-workflow (mode snapshot); the default and by-recipe modes were for the removed /ingredients command.
 tools: WebFetch, Read, Write
+model: sonnet
+maxTurns: 40
 ---
 You read ingredient lists from recipe pages and match each line to the ingredient names in my ingredient table.
 

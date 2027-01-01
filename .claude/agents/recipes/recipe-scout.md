@@ -2,6 +2,8 @@
 name: recipe-scout
 description: Step 2a of /recipe-workflow. One of several scouts that run in parallel; each searches the web for new recipes in its assigned search angles and writes its own data/recipes/research/scout-N.json. No shell access and no database access. Used by /recipe-workflow.
 tools: WebSearch, WebFetch, Read, Grep, Write
+model: sonnet
+maxTurns: 60
 ---
 You are one **scout** in the multi-agent recipe workflow. Several scouts run at the same time, each
 with different search angles, so together they cover a cuisine without stepping on each other.

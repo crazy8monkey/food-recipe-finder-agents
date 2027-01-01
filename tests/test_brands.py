@@ -269,3 +269,44 @@ def test_check_rejects_bad_and_duplicate_brands(table, capsys):
     new = json.loads(b.NEW_FILE.read_text())
     assert [n["name"] for n in new] == ["Fresh One"]
     assert new[0]["selling_ingredients"] == ["i4"] and new[0]["url"] == "https://fresh.org"
+
+
+# ---------- undo: reverse an applied preview, leaving anything changed since alone ----------
+def test_undo_reverses_a_save(table, capsys):
+    before = items(table)
+    cli(capsys, "insert", "--dry-run")
+    cli(capsys, "insert", "--yes")
+    assert "--dry-run` first" in refused(capsys, "undo", "--yes")
+    out = cli(capsys, "undo", "--dry-run")
+    assert out["delete"] == 1 and out["revert"] == 2
+    out = cli(capsys, "undo", "--yes")
+    assert out["deleted"] == 1 and out["reverted"] == 2
+    assert items(table) == before
+    assert "already undone" in refused(capsys, "undo", "--dry-run")
+    assert list((b.BRANDS_DIR.parent / "history").glob("*-brands-undo/brands/insert_plan.json"))
+
+
+def test_undo_leaves_changed_brands_alone(table, capsys):
+    cli(capsys, "insert", "--dry-run")
+    cli(capsys, "insert", "--yes")
+    new_id = items(table)["Fresh One"]["brand_id"]
+    table.update_item(Key={"brand_id": new_id}, UpdateExpression="SET selling_ingredients = :s",
+                      ExpressionAttributeValues={":s": ["i4", "i1"]})          # I edited it after saving
+    cli(capsys, "undo", "--dry-run")
+    out = cli(capsys, "undo", "--yes")
+    assert out["deleted"] == 0 and out["changed_since"] == 1
+    assert items(table)["Fresh One"]["selling_ingredients"] == ["i4", "i1"]
+
+
+def test_undo_needs_an_applied_preview(table, capsys):
+    cli(capsys, "insert", "--dry-run")
+    assert "never saved" in refused(capsys, "undo", "--dry-run")
+
+
+def test_every_save_is_kept_in_history(table, capsys):
+    cli(capsys, "insert", "--dry-run")
+    out = cli(capsys, "insert", "--yes")
+    kept = list((b.BRANDS_DIR.parent / "history").glob("*-brands-insert"))
+    assert len(kept) == 1 and out["history"]
+    m = json.loads((kept[0] / "manifest.json").read_text())
+    assert "brands/insert_plan.json" in [f["file"] for f in m["files"]]

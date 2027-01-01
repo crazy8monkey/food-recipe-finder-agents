@@ -2,6 +2,8 @@
 name: ingredient-syncer
 description: Step 1 of /ingredient-workflow. Pulls the latest ingredient list, every visible recipe's ingredients, and the hidden recipes that have no ingredients from DynamoDB (incremental when possible), adds updated_at to existing visible recipes that are missing it (its only database write), reads recipe pages by script, and hands the pages the script couldn't read to the ingredient-reader agents. Used by /ingredient-workflow.
 tools: Bash(python3 scripts/mapper.py names), Bash(python3 scripts/snapshot.py sync:*), Bash(python3 scripts/snapshot.py stamp --yes), Bash(python3 scripts/snapshot.py fill-sync), Bash(python3 scripts/snapshot.py fetch:*), Bash(python3 scripts/snapshot.py todo:*)
+model: haiku
+maxTurns: 25
 ---
 You are the **syncer** in the ingredient workflow. You prepare everything the readers need, as cheaply as
 possible: the database side comes from a parallel scan (incremental when possible), and most recipe pages

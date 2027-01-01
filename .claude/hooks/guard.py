@@ -44,6 +44,22 @@ INLINE_BOTO_WRITE = re.compile(r"boto3", re.I)
 BOTO_WRITE_CALL = re.compile(r"put_item|update_item|delete_item|batch_write|delete_table|transact_write|create_table")
 
 
+# (script, subcommand, flag that makes it write, what it writes): each always asks me first
+DB_WRITES = [
+    ("snapshot", "fill-apply", "--yes", "sets ingredients on hidden recipes"),
+    ("snapshot", "fill-undo", "--yes", "takes back ingredients that fill-apply set"),
+    ("brands", "insert", "--yes", "saves brands to BRAND_TABLE"),
+    ("brands", "undo", "--yes", "reverses an applied brand preview in BRAND_TABLE"),
+    ("filler", "match", "--apply", "writes ingredients to RECIPE_TABLE"),
+]
+
+
+def runs(c, script):
+    """True if the command runs scripts/<script>.py (with python, or as a program), not just mentions it."""
+    return bool(re.search(rf"python[\w.]*\s[^;&|]*\b{script}\.py\b", c)
+                or re.search(rf"(^|[;&|(`]\s*|\b(exec|env|sudo|nohup|time|xargs)\s+)(\S*/)?{script}\.py\b", c))
+
+
 def decide(decision, reason):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                              "permissionDecision": decision,
@@ -86,18 +102,15 @@ def check_bash(cmd):
     if not DB_WRITE_SCRIPTS.search(cmd):
         return
     write = None
-    if re.search(r"\binsert_recipes\.py\b", c):
+    if runs(c, "insert_recipes"):
         if re.search(r"--table\b", c):
             decide("deny", "CLAUDE.md: insert_recipes.py runs with --file and never --table.")
         if not re.search(r"--dry-run\b", c):
             write = "insert_recipes.py (inserts recipes into RECIPE_TABLE)"
-    if re.search(r"\bsnapshot\.py\s+(.*\s)?fill-apply\b", c) and re.search(r"--yes\b", c):
-        write = "snapshot.py fill-apply --yes (sets ingredients on hidden recipes)"
-    if re.search(r"\bbrands\.py\s+(.*\s)?insert\b", c) and re.search(r"--yes\b", c):
-        write = "brands.py insert --yes (saves brands to BRAND_TABLE)"
-    if re.search(r"\bfiller\.py\s+(.*\s)?match\b", c) and re.search(r"--apply\b", c):
-        write = "filler.py match --apply (writes ingredients to RECIPE_TABLE)"
-    stamp = re.search(r"\bsnapshot\.py\s+(.*\s)?stamp\b", c) and re.search(r"--yes\b", c)
+    for script, sub, flag, what in DB_WRITES:
+        if runs(c, script) and re.search(rf"\b{script}\.py\s+(.*\s)?{sub}\b", c) and re.search(rf"{flag}\b", c):
+            write = f"{script}.py {sub} {flag} ({what})"
+    stamp = runs(c, "snapshot") and re.search(r"\bsnapshot\.py\s+(.*\s)?stamp\b", c) and re.search(r"--yes\b", c)
     if (write or stamp) and SHELL_CHAIN.search(cmd):
         decide("deny", "A database-write command must run on its own: no ;, &&, |, redirects or substitutions.")
     if write:

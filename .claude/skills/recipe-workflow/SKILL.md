@@ -121,3 +121,5 @@ approval.
 - Never read, print, or write AWS credentials, `.env`, or `~/.aws`. If a subagent reports a
   credentials or permissions problem, tell me; don't try to fix it.
 - Never fabricate recipes, URLs, or blogger names, and never add items to `data/recipes/recipes.json` yourself.
+- Records: a real insert keeps a dated copy of `recipes.json` and what was saved in `data/history/` by
+  itself. For quality numbers (how many saved recipes I later removed), run `python3 scripts/evals.py recipes`.

@@ -115,3 +115,17 @@ def test_stamp_only_adds_a_missing_updated_at(aws, snap, capsys):
     assert item(t, "r1")["updated_at"].endswith("Z") and item(t, "r1")["name"] == "A"
     assert item(t, "r2")["updated_at"] == "2025-01-01T00:00:00Z"
     assert "Item" not in t.get_item(Key={"recipe_id": "gone"})
+
+
+def test_fill_undo_takes_back_only_unchanged_recipes(recipes, capsys):
+    plan([("r1", ["i1"]), ("r2", ["i1", "i2"])])
+    run(capsys, "fill-apply", "--yes")
+    recipes.update_item(Key={"recipe_id": "r2"}, UpdateExpression="SET ingredients = :i",
+                        ExpressionAttributeValues={":i": ["i2"]})            # I fixed it by hand
+    assert "--dry-run` first" in refused(capsys, "fill-undo", "--yes")
+    assert run(capsys, "fill-undo", "--dry-run")["recipes"] == 2
+    out = run(capsys, "fill-undo", "--yes")
+    assert out["undone"] == 1 and out["changed_since"] == 1
+    assert "ingredients" not in item(recipes, "r1")
+    assert item(recipes, "r2")["ingredients"] == ["i2"]
+    assert "already undone" in refused(capsys, "fill-undo", "--dry-run")

@@ -1079,10 +1079,71 @@ def cmd_fill_apply(a, explicit, loaded):
     if not left:
         plan["applied_at"] = now().isoformat(timespec="seconds")
     write_json(FILL_PLAN_FILE, plan)
+    save_history("fill-apply", [FILL_PLAN_FILE])
     print(json.dumps({"filled": counts["filled"], "filled_not_verified": counts["filled_not_verified"],
                       "changed_meanwhile": counts["changed_meanwhile"], "skipped": counts["skipped"],
                       "refused": counts["refused"], "left": left, "stopped_for_time": out_of_time,
                       "seconds": round(time.monotonic() - started, 1), "plan_file": rel(FILL_PLAN_FILE)}))
+
+
+def save_history(what, files):
+    """A dated copy of these files in data/history/ (see scripts/history.py)."""
+    import history
+    return history.archive("ingredients", what, files=[str(f) for f in files], data_dir=SNAP_DIR.parent.parent)
+
+
+def cmd_fill_undo(a, explicit, loaded):
+    """Take back what fill-apply saved (fill_plan.json, or --plan from data/history): remove `ingredients`
+    from each recipe it filled, only if that recipe is still hidden and still has exactly those ingredients
+    (so anything I edited since is left alone). --dry-run shows it; --yes (only after I approve) does it."""
+    if a.dry_run == a.yes:
+        mp.fail(1, "pass exactly one of --dry-run or --yes")
+    path = Path(a.plan) if a.plan else FILL_PLAN_FILE
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        mp.fail(1, f"{path} is missing or unreadable")
+    if plan.get("undone_at"):
+        mp.fail(1, f"that fill was already undone at {plan['undone_at']}")
+    rows = [{"n": r["n"], "recipe_id": r["recipe_id"], "ingredient_ids": r["ingredient_ids"]}
+            for r in plan.get("ready", []) if r.get("status") in ("filled", "filled_not_verified")]
+    if not rows:
+        mp.fail(1, "that plan filled no recipes, so there is nothing to undo")
+    digest = hashlib.sha1(dumps(rows).encode()).hexdigest()
+    if a.dry_run:
+        plan["undo_hash"] = digest
+        write_json(path, plan)
+        print(json.dumps({"dry_run": True, "recipes": len(rows), "preview": rows[:40], "plan_file": str(path)}))
+        return
+    if plan.get("undo_hash") != digest:
+        mp.fail(1, "run `snapshot.py fill-undo --dry-run` first and approve it (or the file changed)")
+    mp.connect(a, explicit, loaded, recipes=True)
+    import boto3
+    from botocore.exceptions import ClientError
+    table = boto3.resource("dynamodb", region_name=a.region).Table(a.recipe_table)
+    if [k["AttributeName"] for k in table.key_schema] != ["recipe_id"]:
+        mp.fail(2, "table is not keyed on recipe_id")
+    counts, left_alone = Counter(), []
+    for r in rows:
+        if r["n"] in a.skip:
+            counts["skipped"] += 1
+            continue
+        try:
+            table.update_item(Key={"recipe_id": r["recipe_id"]}, UpdateExpression="REMOVE #i SET updated_at = :t",
+                              ConditionExpression="attribute_exists(recipe_id) AND #i = :ids AND (attribute_not_exists(#v) OR #v = :no)",
+                              ExpressionAttributeNames={"#i": "ingredients", "#v": "visible"},
+                              ExpressionAttributeValues={":ids": r["ingredient_ids"], ":no": False, ":t": utc_now_iso()})
+            counts["undone"] += 1
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            counts["changed_since"] += 1
+            left_alone.append(r["recipe_id"])
+    plan["undone_at"] = now().isoformat(timespec="seconds")
+    plan["undo_result"] = dict(counts)
+    write_json(path, plan)
+    save_history("fill-undo", [path])
+    print(json.dumps({"dry_run": False, **{k: counts[k] for k in ("undone", "changed_since", "skipped")}, "left_alone_changed_since": left_alone[:40]}))
 
 
 # ---------- stamp: add updated_at where it's missing (step 1 of /ingredient-workflow, after sync) ----------
@@ -1601,6 +1662,7 @@ def cmd_rules_apply(a, explicit, loaded):
     preview["applied_at"] = now().isoformat(timespec="seconds")
     preview["mapper_backup"] = rel(backup) if backup else None
     write_json(RULES_FINAL_FILE, preview)
+    save_history("rules-apply", [RULES_FINAL_FILE, RULES_INPUT_FILE])
     print(json.dumps({"applied": len(applied), "removed": len(removed), "skipped": skipped, "refused": refused,
                       "mapper_file": rel(mp.MAPPER_FILE), "backup": rel(backup) if backup else None,
                       "next": "run `snapshot.py build --groups 0` to compare again with the new rules"}))
@@ -1647,6 +1709,12 @@ def main(argv=None):
     p.add_argument("--skip", type=int, action="append", default=[], metavar="N", help="leave out recipe N (repeatable)")
     p.add_argument("--max-seconds", type=int, default=480, help="stop starting new writes after this long")
     p.set_defaults(fn=cmd_fill_apply)
+    p = sub.add_parser("fill-undo", parents=[common], help="take back what fill-apply saved (WRITES with --yes)")
+    p.add_argument("--plan", help="a fill_plan.json from data/history/ (default: the current one)")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true", help="really write (only after I approved)")
+    p.add_argument("--skip", type=int, action="append", default=[], metavar="N", help="leave out recipe N (repeatable)")
+    p.set_defaults(fn=cmd_fill_undo)
     p = sub.add_parser("stamp", parents=[common], help="set updated_at on visible recipes that have none (WRITES with --yes)")
     p.add_argument("--dry-run", action="store_true", help="only count them; no database access")
     p.add_argument("--yes", action="store_true", help="really write (only after I approved)")

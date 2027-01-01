@@ -62,14 +62,11 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse
 
-try:
-    from dotenv import load_dotenv
-except ImportError:
-    sys.exit("error: python-dotenv is not installed. Run: pip install -r requirements.txt")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from envfile import env_region, load_env, need  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"  # generated files (gitignored)
-ENV_PATH = ROOT / ".env"
 INGREDIENTS_DIR = DATA_DIR / "ingredients"          # shared by every ingredient job
 MAP_DIR = INGREDIENTS_DIR / "map"                    # this script's working files
 NAMES_FILE = INGREDIENTS_DIR / "ingredient_names.json"
@@ -82,7 +79,6 @@ FIXED_FILE = MAP_DIR / "fixed.json"
 KNOWN_FILE = MAP_DIR / "known_ingredients.json"
 MAP_DIR.mkdir(parents=True, exist_ok=True)
 
-REGION_VARS = ("DB_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
 URL_RE = re.compile(r"^https?://[^/\s]+\S*$")
 GROUP_SIZE, MAX_BATCH_LINES = 10, 3000
@@ -92,38 +88,6 @@ _TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref"}
 def fail(code, message):
     print(f"error: {message}", file=sys.stderr)
     sys.exit(code)
-
-
-# ---------- settings (.env) ----------
-def env_candidates(explicit=None):
-    paths = ([Path(explicit).expanduser()] if explicit else []) + [ENV_PATH, Path.cwd() / ".env"]
-    out = []
-    for p in paths:
-        if p not in out:
-            out.append(p)
-    return out
-
-
-def load_env(explicit=None):
-    loaded = []
-    for p in env_candidates(explicit):
-        if p.is_file():
-            load_dotenv(p, override=False)  # real environment variables win over .env
-            loaded.append(p)
-    return loaded
-
-
-def env_region():
-    return next((os.environ[k] for k in REGION_VARS if os.environ.get(k)), None)
-
-
-def need(value, what, var, explicit, loaded):
-    if value:
-        return value
-    looked = ", ".join(str(p) for p in env_candidates(explicit))
-    found = ", ".join(str(p) for p in loaded) or "none found"
-    raise SystemExit(f"error: {what} is not set. Add {var}=... to your .env, or pass the flag.\n"
-                     f"  looked for .env in: {looked}\n  loaded: {found}")
 
 
 # ---------- text ----------

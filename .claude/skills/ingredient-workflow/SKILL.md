@@ -285,3 +285,8 @@ the workflow; don't retry.
   credentials or permissions problem, tell me; don't try to fix it.
 - Never invent ingredients, lines, or recipes; the snapshot only reports what the pages and my
   database say.
+- Records: `fill-apply --yes` and `rules-apply` keep a dated copy of their files in `data/history/` by
+  themselves. Only if I ask to undo a fill: run `python3 scripts/snapshot.py fill-undo --dry-run` (add
+  `--plan <history file>` for an older one), show me which recipes it would clear, and only after my
+  explicit yes run `python3 scripts/snapshot.py fill-undo --yes` (the guard asks me again). For quality
+  numbers (how often I later corrected the rules and fills), run `python3 scripts/evals.py rules` or `fill`.

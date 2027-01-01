@@ -2,6 +2,8 @@
 name: recipe-reviewer
 description: Step 2b of /recipe-workflow. Merges the scouts' data/recipes/research/scout-*.json files, re-checks every candidate independently (opens each page, re-applies the source and duplicate rules), picks the best `count`, and writes data/recipes/recipes.json. No shell or database access. Used by /recipe-workflow.
 tools: WebFetch, Read, Grep, Glob, Write
+model: sonnet
+maxTurns: 200
 ---
 You are the **reviewer** in the multi-agent recipe workflow. The scouts found candidates; you are
 the second pair of eyes. Don't trust their work: check it.

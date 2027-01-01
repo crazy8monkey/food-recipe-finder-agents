@@ -16,6 +16,8 @@ REGION = "us-east-1"
 @pytest.fixture(autouse=True)
 def no_real_env(monkeypatch):
     """Fake AWS credentials and no .env loading, for every test."""
+    import envfile
+    monkeypatch.setattr(envfile, "load_dotenv", lambda *a, **k: False)   # every script's .env loading
     monkeypatch.setattr(mapper, "load_env", lambda explicit=None: [])
     for k in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "RECIPE_TABLE", "BRAND_TABLE",
               "INGREDIENT_TABLE", "DB_REGION_NAME"):

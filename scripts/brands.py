@@ -491,10 +491,114 @@ def cmd_insert(a):
     write_json(MATCHES_FILE, sorted((m for m in matches.values() if m["add"]), key=lambda m: (m["name"] or "").lower()))
     items, brands, _ = read_saved(table)
     save_existing(table_name, items, brands)        # so the next run skips what was just saved
+    kept = save_history("insert")
     print(json.dumps({"table": table_name, "dry_run": False, "saved": counts["saved"], "updated": counts["updated"],
+                      "history": kept,
                       "skipped": counts["skipped"], "not_saved": counts["not saved"],
                       "saved_names_first_20": saved_names[:20], "updated_names_first_20": updated_names[:20],
                       "brands_in_table_now": len(items), "plan_file": rel(INSERT_PLAN_FILE)}, ensure_ascii=False))
+
+
+def save_history(what):
+    """A dated copy of this run's brand files in data/history/ (see scripts/history.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import history
+    files = [PLAN_FILE, NEW_FILE, MATCHES_FILE, IMAGES_FILE, INSERT_PLAN_FILE, BRANDS_FILE, REPORT_FILE]
+    return rel(history.archive("brands", what, files=[str(f) for f in files], data_dir=BRANDS_DIR.parent))
+
+
+def undo_rows(plan):
+    """What undoing an applied preview does: delete the brands it saved, and put back the
+    selling_ingredients and image of the brands it updated. Only rows that were really written."""
+    out = []
+    for r in plan.get("rows", []):
+        it = r.get("item")
+        if r.get("status") == "saved" and r.get("key"):
+            out.append({"n": r["n"], "kind": "delete", "brand_id": r["key"], "name": it["name"],
+                        "url": it["url"], "selling_ingredients": it["selling_ingredients"]})
+        elif r.get("status") == "updated":
+            out.append({"n": r["n"], "kind": "revert", "brand_id": it["brand_id"], "name": it["name"],
+                        "now": it["after"], "back_to": it["before"],
+                        "image_now": it.get("image"), "image_back_to": it.get("image_before")})
+    return out
+
+
+def cmd_undo(a):
+    """Reverse an applied insert preview (insert_plan.json, or --plan from data/history). --dry-run shows it;
+    --yes (only after I approve) does it. Every write is conditional: a brand is deleted, or put back, only
+    if it is still exactly what that save left; anything I changed since is left alone and reported."""
+    if a.dry_run == a.yes:
+        fail(1, "pass exactly one of --dry-run (preview, writes nothing) or --yes (undoes, only after I approve)")
+    path = Path(a.plan) if a.plan else INSERT_PLAN_FILE
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        fail(1, f"{rel(path)} is missing or unreadable")
+    if not plan.get("applied_at"):
+        fail(1, "that preview was never saved, so there is nothing to undo")
+    if plan.get("undone_at"):
+        fail(1, f"that save was already undone at {plan['undone_at']}")
+    table, table_name = brand_table(a)
+    if plan.get("table") != table_name:
+        fail(1, f"that save was to '{plan.get('table')}', not '{table_name}'")
+    key_schema(table, table_name)
+    rows = undo_rows(plan)
+    digest = hashlib.sha1(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    if a.dry_run:
+        plan["undo_hash"] = digest
+        write_json(path, plan)
+        print(json.dumps({"table": table_name, "dry_run": True, "plan_file": rel(path), "applied_at": plan["applied_at"],
+                          "delete": sum(r["kind"] == "delete" for r in rows),
+                          "revert": sum(r["kind"] == "revert" for r in rows),
+                          "preview": rows[:40]}, ensure_ascii=False))
+        return
+    if plan.get("undo_hash") != digest:
+        fail(1, "run `python3 scripts/brands.py undo --dry-run` first and approve its preview (or the file changed)")
+    from botocore.exceptions import ClientError
+    counts, skipped = Counter(), []
+    for r in rows:
+        if r["n"] in a.skip:
+            counts["skipped"] += 1
+            continue
+        try:
+            if r["kind"] == "delete":
+                table.delete_item(Key={"brand_id": r["brand_id"]},
+                                  ConditionExpression="#n = :n AND #u = :u AND selling_ingredients = :s",
+                                  ExpressionAttributeNames={"#n": "name", "#u": "url"},
+                                  ExpressionAttributeValues={":n": r["name"], ":u": r["url"], ":s": r["selling_ingredients"]})
+                counts["deleted"] += 1
+            else:
+                sets, removes, conds, values = [], [], ["attribute_exists(brand_id)", "selling_ingredients = :now"], {":now": r["now"]}
+                if r["back_to"] is None:
+                    removes.append("selling_ingredients")
+                else:
+                    sets.append("selling_ingredients = :back")
+                    values[":back"] = r["back_to"]
+                if r["image_now"]:
+                    conds.append("image = :imgnow")
+                    values[":imgnow"] = r["image_now"]
+                    if r["image_back_to"]:
+                        sets.append("image = :imgback")
+                        values[":imgback"] = r["image_back_to"]
+                    else:
+                        removes.append("image")
+                expr = (("SET " + ", ".join(sets)) if sets else "") + ((" REMOVE " + ", ".join(removes)) if removes else "")
+                table.update_item(Key={"brand_id": r["brand_id"]}, UpdateExpression=expr.strip(),
+                                  ConditionExpression=" AND ".join(conds), ExpressionAttributeValues=values)
+                counts["reverted"] += 1
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            counts["changed_since"] += 1
+            skipped.append(r["name"])
+    plan["undone_at"] = now().isoformat(timespec="seconds")
+    plan["undo_result"] = dict(counts)
+    write_json(path, plan)
+    items, brands, _ = read_saved(table)
+    save_existing(table_name, items, brands)
+    kept = save_history("undo")
+    print(json.dumps({"table": table_name, "dry_run": False, **{k: counts[k] for k in ("deleted", "reverted", "changed_since", "skipped")}, "left_alone_changed_since": skipped[:40],
+                      "history": kept}, ensure_ascii=False))
 
 
 # ---------- plan ----------
@@ -1166,6 +1270,15 @@ def main(argv=None):
     p.add_argument("--yes", action="store_true", help="save the approved preview")
     p.add_argument("--skip", type=int, action="append", default=[], metavar="N", help="leave out brand N (repeatable)")
     p.set_defaults(fn=cmd_insert)
+    p = sub.add_parser("undo", help="reverse an applied insert: --dry-run previews, --yes undoes (after approval)")
+    p.add_argument("--env-file", help="path to a .env file (default: project folder, then current folder)")
+    p.add_argument("--region")
+    p.add_argument("--brand-table")
+    p.add_argument("--plan", help="an insert_plan.json from data/history/ (default: the latest one)")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--skip", type=int, action="append", default=[], metavar="N", help="leave out row N (repeatable)")
+    p.set_defaults(fn=cmd_undo)
     p = sub.add_parser("plan", help="my ingredient table (read-only) -> ingredient_ids.json and scout groups")
     p.add_argument("--env-file", help="path to a .env file (default: project folder, then current folder)")
     p.add_argument("--region")

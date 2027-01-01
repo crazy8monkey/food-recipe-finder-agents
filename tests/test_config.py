@@ -26,6 +26,10 @@ def test_agent_frontmatter(path):
     assert fm.get("name") == path.stem
     assert isinstance(fm.get("description"), str) and fm["description"].strip()
     assert isinstance(fm.get("tools"), str) and fm["tools"].strip(), "every agent lists its tools"
+    assert fm.get("model") in ("haiku", "sonnet", "opus", "inherit"), "every agent names its model"
+    assert isinstance(fm.get("maxTurns"), int) and 1 <= fm["maxTurns"] <= 300, "every agent has a turn limit"
+    if "Bash(" in fm["tools"] and "Web" not in fm["tools"]:
+        assert fm["model"] == "haiku", "agents that only run a script use the cheapest model"
 
 
 @pytest.mark.parametrize("path", SKILLS, ids=lambda p: p.parent.name)
